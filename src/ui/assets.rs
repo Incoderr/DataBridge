@@ -59,6 +59,12 @@ static EXTRA_ICONS: &[(&str, &[u8])] = &[
     ("icons/chart-column.svg", include_bytes!("../../assets/icons/chart-column.svg")),
     ("icons/chart-line.svg", include_bytes!("../../assets/icons/chart-line.svg")),
     ("icons/chart-area.svg", include_bytes!("../../assets/icons/chart-area.svg")),
+    // Explorer tree and rail.
+    ("icons/database.svg", include_bytes!("../../assets/icons/database.svg")),
+    ("icons/column.svg", include_bytes!("../../assets/icons/column.svg")),
+    ("icons/key.svg", include_bytes!("../../assets/icons/key.svg")),
+    ("icons/collapse-all.svg", include_bytes!("../../assets/icons/collapse-all.svg")),
+    ("icons/unplug.svg", include_bytes!("../../assets/icons/unplug.svg")),
 ];
 
 pub struct AppAssets;

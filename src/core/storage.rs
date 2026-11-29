@@ -104,11 +104,14 @@ pub struct AppSettings {
     /// Keyboard preset: `"jetbrains"` (DataGrip / DBeaver) or `"vscode"`;
     /// the user's own keys live in `keymap.json` (`ui::keymap`).
     pub keymap: String,
+    /// The user's colors per theme mode (`ui::colors`): token → `#rrggbb[aa]`.
+    pub colors_dark: std::collections::BTreeMap<String, String>,
+    pub colors_light: std::collections::BTreeMap<String, String>,
 }
 
 impl Default for AppSettings {
     fn default() -> Self {
-        Self { ui_scale: "normal".into(), dark: true, editor_font: 14.0, language: "en".into(), check_updates: true, keymap: "jetbrains".into() }
+        Self { ui_scale: "normal".into(), dark: true, editor_font: 14.0, language: "en".into(), check_updates: true, keymap: "jetbrains".into(), colors_dark: Default::default(), colors_light: Default::default() }
     }
 }
 
@@ -296,19 +299,10 @@ fn delete_secrets(id: &str) {
 
 /// `postgres://u:s3cret@h/db?sslmode=…` → `postgres://u@h/db?sslmode=…` —
 /// the display copy kept in the JSON; the original stays in the keyring.
-/// URLs without a password round-trip unchanged.
+/// Credential query parameters (`password=`, `token=`, …) go too. URLs
+/// without secrets round-trip unchanged.
 pub fn strip_url_password(url: &str) -> String {
-    let Some((scheme, rest)) = url.split_once("://") else {
-        return url.to_string();
-    };
-    // The authority ends at the first path / query / fragment separator.
-    let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
-    let (authority, tail) = rest.split_at(end);
-    let Some((userinfo, host)) = authority.rsplit_once('@') else {
-        return url.to_string();
-    };
-    let user = userinfo.split_once(':').map(|(u, _)| u).unwrap_or(userinfo);
-    format!("{scheme}://{user}@{host}{tail}")
+    crate::core::model::strip_url_secrets(url)
 }
 
 fn read_list(path: &PathBuf) -> Vec<StoredConnection> {

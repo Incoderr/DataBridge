@@ -553,7 +553,7 @@ impl AiChatView {
         let cancel = CancelToken::new();
         self.exec_cancel = Some(cancel.clone());
         self.task = Some(cx.spawn_in(window, async move |this, cx| {
-            let mut ddl = false;
+            let (mut ddl, mut writes) = (false, false);
             for sql in sqls {
                 let res = match session.execute(sql.clone(), RESULT_LIMIT, cancel.clone()).await {
                     Ok(r) => r,
@@ -561,6 +561,7 @@ impl AiChatView {
                 };
                 let (ok, outcome) = ai::describe_outcome(&res);
                 ddl |= ok && is_ddl(&sql);
+                writes |= ok && !crate::core::model::is_select_like(&sql);
                 let keep_going = this
                     .update(cx, |v, cx| {
                         if v.send_id != id {
@@ -583,8 +584,8 @@ impl AiChatView {
                     }
                     v.running = false;
                     v.persist();
-                    if ddl {
-                        let _ = v.app.update(cx, |a, cx| a.reload_schemas(cx));
+                    if ddl || writes {
+                        let _ = v.app.update(cx, |a, cx| a.data_changed(ddl, cx));
                     }
                     if continue_after {
                         v.start_stream(window, cx);

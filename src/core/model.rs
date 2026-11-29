@@ -278,6 +278,161 @@ pub struct UrlParts {
     pub database: String,
 }
 
+/// What stands in for a secret in a URL shown to the user.
+pub const SECRET_MASK: &str = "••••••";
+
+/// Query parameters whose value is a credential (compared case-insensitively).
+const SECRET_PARAMS: &[&str] = &[
+    "password", "passwd", "pwd", "pass", "sslpassword", "secret", "token",
+    "access_token", "auth_token", "api_key", "apikey",
+];
+
+fn is_secret_param(key: &str) -> bool {
+    SECRET_PARAMS.iter().any(|k| k.eq_ignore_ascii_case(key))
+}
+
+/// The secrets [`mask_url_secrets`] took out of a URL: the userinfo
+/// password and credential query parameters, as written (still
+/// percent-encoded).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct UrlSecrets {
+    pub password: Option<String>,
+    pub params: Vec<(String, String)>,
+}
+
+impl UrlSecrets {
+    /// Take in what a newer mask found (a password typed over the mask).
+    pub fn merge(&mut self, newer: UrlSecrets) {
+        if newer.password.is_some() {
+            self.password = newer.password;
+        }
+        for (k, v) in newer.params {
+            match self.params.iter_mut().find(|(have, _)| have.eq_ignore_ascii_case(&k)) {
+                Some(slot) => slot.1 = v,
+                None => self.params.push((k, v)),
+            }
+        }
+    }
+}
+
+/// Rewrite a URL's userinfo password and credential query values.
+/// `password` / `param` get the current value and return the replacement
+/// (`None` drops it). Text without `scheme://` comes back unchanged.
+fn rewrite_url_secrets(
+    url: &str,
+    mut password: impl FnMut(&str) -> Option<String>,
+    mut param: impl FnMut(&str, &str) -> Option<String>,
+) -> String {
+    let Some((scheme, rest)) = url.split_once("://") else {
+        return url.to_string();
+    };
+    let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let (authority, tail) = rest.split_at(end);
+    let authority = match authority.rsplit_once('@') {
+        Some((userinfo, host)) => match userinfo.split_once(':') {
+            Some((user, pass)) => match password(pass) {
+                Some(p) => format!("{user}:{p}@{host}"),
+                None => format!("{user}@{host}"),
+            },
+            None => authority.to_string(),
+        },
+        None => authority.to_string(),
+    };
+    let (before, fragment) = match tail.find('#') {
+        Some(ix) => tail.split_at(ix),
+        None => (tail, ""),
+    };
+    let tail = match before.split_once('?') {
+        Some((path, query)) => {
+            let pairs: Vec<String> = query
+                .split('&')
+                .filter_map(|pair| match pair.split_once('=') {
+                    Some((k, v)) if is_secret_param(k) => param(k, v).map(|v| format!("{k}={v}")),
+                    _ => Some(pair.to_string()),
+                })
+                .collect();
+            if pairs.is_empty() {
+                path.to_string()
+            } else {
+                format!("{path}?{}", pairs.join("&"))
+            }
+        }
+        None => before.to_string(),
+    };
+    format!("{scheme}://{authority}{tail}{fragment}")
+}
+
+/// Replace the secrets of a connection URL with [`SECRET_MASK`] for display
+/// and return the ones that changed. Parts that are already masked stay as
+/// they are, so masking twice changes nothing. Text typed next to a mask
+/// (`••••••x`) edits the secret behind it, taken from `prev`.
+pub fn mask_url_secrets(url: &str, prev: &UrlSecrets) -> (String, UrlSecrets) {
+    let mut found = UrlSecrets::default();
+    // A whole mask stands for the old secret; stray mask dots (a mask cut by
+    // Backspace) stand for nothing — the secret is being erased.
+    let expand = |value: &str, old: Option<&str>| {
+        value.replace(SECRET_MASK, old.unwrap_or("")).replace('•', "")
+    };
+    let masked = rewrite_url_secrets(
+        url,
+        |pass| {
+            if pass.is_empty() || pass == SECRET_MASK {
+                return Some(pass.to_string());
+            }
+            let secret = expand(pass, prev.password.as_deref());
+            let shown = if secret.is_empty() { String::new() } else { SECRET_MASK.to_string() };
+            found.password = Some(secret);
+            Some(shown)
+        },
+        |key, value| {
+            if value.is_empty() || value == SECRET_MASK {
+                return Some(value.to_string());
+            }
+            let old = prev
+                .params
+                .iter()
+                .find(|(k, _)| k.eq_ignore_ascii_case(key))
+                .map(|(_, v)| v.as_str());
+            let secret = expand(value, old);
+            let shown = if secret.is_empty() { String::new() } else { SECRET_MASK.to_string() };
+            found.params.push((key.to_string(), secret));
+            Some(shown)
+        },
+    );
+    (masked, found)
+}
+
+/// Put the secrets back where the masked URL still shows the mask. A mask
+/// with nothing behind it is dropped rather than sent as a password.
+pub fn unmask_url_secrets(masked: &str, secrets: &UrlSecrets) -> String {
+    rewrite_url_secrets(
+        masked,
+        |pass| {
+            if pass == SECRET_MASK {
+                secrets.password.clone()
+            } else {
+                Some(pass.to_string())
+            }
+        },
+        |key, value| {
+            if value == SECRET_MASK {
+                secrets
+                    .params
+                    .iter()
+                    .find(|(k, _)| k.eq_ignore_ascii_case(key))
+                    .map(|(_, v)| v.clone())
+            } else {
+                Some(value.to_string())
+            }
+        },
+    )
+}
+
+/// The URL without its secrets (kept on disk next to the keyring copy).
+pub fn strip_url_secrets(url: &str) -> String {
+    rewrite_url_secrets(url, |_| None, |_, _| None)
+}
+
 pub fn parse_db_url(url: &str) -> Option<UrlParts> {
     let rest = url.split_once("://")?.1;
     let (authority, path) = match rest.find(['/', '?']) {
@@ -1125,6 +1280,70 @@ pub fn group_digits(n: u64) -> String {
         out.push(*b as char);
     }
     out
+}
+
+#[cfg(test)]
+mod url_secret_tests {
+    use super::*;
+
+    #[test]
+    fn masks_password_and_credential_params_and_puts_them_back() {
+        let url = "postgres://alice:s3cr%40t@db.io:5432/app?sslmode=require&sslpassword=k3y#x";
+        let (masked, secrets) = mask_url_secrets(url, &UrlSecrets::default());
+        assert_eq!(
+            masked,
+            format!("postgres://alice:{SECRET_MASK}@db.io:5432/app?sslmode=require&sslpassword={SECRET_MASK}#x")
+        );
+        assert_eq!(secrets.password.as_deref(), Some("s3cr%40t"));
+        assert_eq!(unmask_url_secrets(&masked, &secrets), url);
+        // Masking a masked URL finds nothing new.
+        assert_eq!(mask_url_secrets(&masked, &secrets), (masked.clone(), UrlSecrets::default()));
+    }
+
+    #[test]
+    fn edits_around_the_mask_keep_the_secret() {
+        let (masked, secrets) = mask_url_secrets("mysql://root:pw@localhost/db", &UrlSecrets::default());
+        let edited = masked.replace("localhost", "10.0.0.5:3307");
+        assert_eq!(unmask_url_secrets(&edited, &secrets), "mysql://root:pw@10.0.0.5:3307/db");
+        // A password typed over the mask wins; an orphan mask is dropped.
+        let mut s = secrets.clone();
+        let (masked, newer) = mask_url_secrets(&edited.replace(SECRET_MASK, "new"), &s);
+        s.merge(newer);
+        assert_eq!(unmask_url_secrets(&masked, &s), "mysql://root:new@10.0.0.5:3307/db");
+        assert_eq!(unmask_url_secrets(&masked, &UrlSecrets::default()), "mysql://root@10.0.0.5:3307/db");
+    }
+
+    /// Typing a secret parameter char by char: the first char is masked at
+    /// once, every next one lands after the mask and extends the secret.
+    #[test]
+    fn typing_after_the_mask_extends_the_secret() {
+        let mut secrets = UrlSecrets::default();
+        let mut field = String::new();
+        for ch in "h/?token=k3y".chars() {
+            field.push(ch);
+            let (masked, found) = mask_url_secrets(&format!("x://{field}"), &secrets);
+            secrets.merge(found);
+            field = masked["x://".len()..].to_string();
+        }
+        assert_eq!(field, format!("h/?token={SECRET_MASK}"));
+        assert_eq!(unmask_url_secrets(&format!("x://{field}"), &secrets), "x://h/?token=k3y");
+        // Backspace into the mask erases the secret instead of keeping dots.
+        let cut = format!("x://h/?token={}", &SECRET_MASK[..SECRET_MASK.len() - '•'.len_utf8()]);
+        let (masked, found) = mask_url_secrets(&cut, &secrets);
+        secrets.merge(found);
+        assert_eq!(masked, "x://h/?token=");
+        assert_eq!(unmask_url_secrets(&masked, &secrets), "x://h/?token=");
+    }
+
+    #[test]
+    fn urls_without_secrets_are_untouched() {
+        for url in ["sqlite:///tmp/a.db", "clickhouse://default@h:8123/?secure=true", "not a url", "redis://h:6379"] {
+            assert_eq!(mask_url_secrets(url, &UrlSecrets::default()), (url.to_string(), UrlSecrets::default()));
+            assert_eq!(strip_url_secrets(url), url);
+        }
+        assert_eq!(strip_url_secrets("https://u:p@h/?password=x&db=a"), "https://u@h/?db=a");
+        assert_eq!(strip_url_secrets("https://h/?token=x"), "https://h/");
+    }
 }
 
 #[cfg(test)]

@@ -4,6 +4,9 @@
 use gpui::{px, rems, rgb, App, Hsla, Rems, Window};
 use gpui_component::{ActiveTheme, Theme, ThemeColor, ThemeMode};
 
+/// Sizes (spacing, radii, type scale, heights): `theme::TEXT_MD`, …
+pub use crate::ui::tokens::*;
+
 /// The UI typeface for app chrome (buttons, menus, tabs, inputs).
 pub const SANS_FONT: &str = "Public Sans";
 /// The monospace typeface for data: grid cells, numbers, SQL-ish strings.
@@ -42,8 +45,16 @@ pub struct Palette {
     pub inactive_tab: Hsla,
     pub tree_bg: Hsla,
     pub tree_hover: Hsla,
-    pub tree_selected: Hsla,
     pub tree_fg: Hsla,
+    /// The current object's row: a solid accent dark enough for white text
+    /// (≥ 4.5:1, unlike `primary`).
+    pub selection: Hsla,
+    pub selection_fg: Hsla,
+    /// Tinted fill of a switched-on toggle (rail, filters) and its glyph.
+    pub selection_soft: Hsla,
+    pub selection_soft_fg: Hsla,
+    /// Indent guides of trees.
+    pub guide: Hsla,
     pub table_header: Hsla,
     pub table_border: Hsla,
     pub table_row_alt: Hsla,
@@ -66,33 +77,76 @@ pub struct Palette {
     pub scale: f32,
 }
 
+/// Every color token by name (`settings.json`, Settings → Colors) and its
+/// slot in a [`Palette`].
+macro_rules! palette_tokens {
+    ($($f:ident),* $(,)?) => {
+        pub const TOKENS: &[&str] = &[$(stringify!($f)),*];
+
+        impl Palette {
+            pub fn token_mut(&mut self, name: &str) -> Option<&mut Hsla> {
+                match name {
+                    $(stringify!($f) => Some(&mut self.$f),)*
+                    _ => None,
+                }
+            }
+        }
+    };
+}
+
+palette_tokens!(
+    background,
+    foreground,
+    card,
+    primary,
+    primary_fg,
+    primary_hover,
+    secondary,
+    muted_fg,
+    accent,
+    accent_fg,
+    destructive,
+    destructive_hover,
+    border,
+    input,
+    chart_1,
+    chart_2,
+    chart_3,
+    chart_4,
+    chart_5,
+    toolbar,
+    toolbar_border,
+    active_tab,
+    inactive_tab,
+    tree_bg,
+    tree_hover,
+    tree_fg,
+    selection,
+    selection_fg,
+    selection_soft,
+    selection_soft_fg,
+    guide,
+    table_header,
+    table_border,
+    table_row_alt,
+    table_selected,
+    statusbar,
+    statusbar_fg,
+    conn_ok,
+    conn_err,
+    keyword,
+    string,
+    number,
+    comment,
+    date,
+    json,
+    uuid,
+    sidebar,
+);
+
 fn p(hex: u32) -> Hsla {
     rgb(hex).into()
 }
-
-/// Type scale for chrome text, in design px at the Normal interface scale.
-/// Pass through [`scaled`] so the Settings scale reaches every label.
-pub const TEXT_XS: f32 = 11.; // badges, hints, captions
-pub const TEXT_SM: f32 = 12.; // secondary text, toolbars, metadata
-pub const TEXT_MD: f32 = 13.; // body: tree rows, tabs, cells, menus
-pub const TEXT_LG: f32 = 14.; // emphasis, card titles
-pub const TEXT_XL: f32 = 16.; // dialog and screen titles
-
-/// Control sizing — one look for every toolbar (records, SQL, results,
-/// AI chat, tree header). In design px at the Normal scale, via [`scaled`].
-///
-/// - Strips (toolbars, pane headers, the AI composer bar): `TOOLBAR_H`.
-/// - Every control on them — buttons with or without a label, icon
-///   buttons, dropdown triggers, toggles, inputs: `CONTROL_H`, which is
-///   gpui-component's `Size::Medium` (h_8 = 2 rem at the 14 px base), i.e.
-///   the kit's default size. Never `.xsmall()` / `.small()` on a control.
-/// - Chips (tag-like pick lists: providers, models, presets): `Size::Small`.
-/// - Icons on controls and strips: `size_4()` (1 rem = 14 px, the kit's
-///   Medium icon), never a fixed `px(..)` — those ignore the interface scale.
-pub const TOOLBAR_H: f32 = 40.;
-pub const CONTROL_H: f32 = 28.;
-/// Icons in the left rail and other large hit targets.
-pub const ICON_LG: f32 = 16.;
 
 /// A design-px size that follows the interface scale. Rems are relative to
 /// `theme.font_size` (= `BASE_FONT_SIZE * factor`), so `scaled(n)` renders
@@ -135,8 +189,12 @@ pub fn dark_palette() -> Palette {
         inactive_tab: toolbar,
         tree_bg: toolbar,
         tree_hover: p(0x1D2025),
-        tree_selected: primary,
         tree_fg: foreground,
+        selection: p(0x2B6CE6),
+        selection_fg: p(0xFFFFFF),
+        selection_soft: p(0x1A2A44),
+        selection_soft_fg: p(0x5C9DFF),
+        guide: p(0x25282E),
         table_header: toolbar,
         table_border: p(0x1E2126),
         table_row_alt: p(0x101115),
@@ -189,8 +247,12 @@ pub fn light_palette() -> Palette {
         inactive_tab: p(0xFFFFFF),
         tree_bg: p(0xFFFFFF),
         tree_hover: p(0xEEF2F6),
-        tree_selected: primary,
         tree_fg: foreground,
+        selection: p(0x2563EB),
+        selection_fg: p(0xFFFFFF),
+        selection_soft: p(0xE3EDFE),
+        selection_soft_fg: p(0x1D4FD0),
+        guide: p(0xE4E7EB),
         table_header: p(0xF6F8FA),
         table_border: p(0xEAECEF),
         table_row_alt: p(0xFBFCFD),
@@ -213,11 +275,10 @@ pub fn light_palette() -> Palette {
 
 /// The palette for the currently active theme mode.
 pub fn palette(cx: &App) -> Palette {
-    let mut pal = if cx.theme().is_dark() {
-        dark_palette()
-    } else {
-        light_palette()
-    };
+    let dark = cx.theme().is_dark();
+    let mut pal = if dark { dark_palette() } else { light_palette() };
+    // The user's colors (Settings → Colors) over the built-in ones.
+    crate::ui::colors::apply(&mut pal, dark, cx);
     pal.scale = crate::ui::settings::current(cx).factor();
     pal
 }
@@ -256,8 +317,8 @@ fn theme_colors(base: ThemeColor, pal: &Palette) -> ThemeColor {
     c.popover_foreground = pal.foreground;
     c.list = pal.card;
     c.list_hover = pal.tree_hover;
-    c.list_active = pal.tree_selected;
-    c.list_active_border = pal.tree_selected;
+    c.list_active = pal.selection;
+    c.list_active_border = pal.selection;
     c.list_head = pal.table_header;
     c.list_even = pal.table_row_alt;
     c.primary = pal.primary;
@@ -347,11 +408,12 @@ fn theme_colors(base: ThemeColor, pal: &Palette) -> ThemeColor {
 /// Switch theme mode and re-apply the DataBridge palette.
 pub fn apply(mode: ThemeMode, window: Option<&mut Window>, cx: &mut App) {
     Theme::change(mode, None, cx);
-    let pal = if mode.is_dark() {
+    let mut pal = if mode.is_dark() {
         dark_palette()
     } else {
         light_palette()
     };
+    crate::ui::colors::apply(&mut pal, mode.is_dark(), cx);
     let base = if mode.is_dark() {
         *ThemeColor::dark()
     } else {
@@ -367,8 +429,8 @@ pub fn apply(mode: ThemeMode, window: Option<&mut Window>, cx: &mut App) {
         theme.font_size = font_size;
         theme.mono_font_family = MONO_FONT.into();
         theme.mono_font_size = font_size;
-        theme.radius = px(6.0);
-        theme.radius_lg = px(10.0);
+        theme.radius = px(RADIUS_SM);
+        theme.radius_lg = px(RADIUS_LG);
         theme.shadow = true;
     });
     if let Some(window) = window {

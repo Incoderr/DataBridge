@@ -34,6 +34,186 @@ settings.language:
 settings.tab_interface:
   en: Interface
   ru: Интерфейс
+settings.tab_colors:
+  en: "Colors"
+  ru: "Цвета"
+colors.title_dark:
+  en: "Dark theme colors"
+  ru: "Цвета тёмной темы"
+colors.title_light:
+  en: "Light theme colors"
+  ru: "Цвета светлой темы"
+colors.hint:
+  en: "Changes apply at once to the current theme and are saved in settings.json. Switch the theme in Interface to edit the other one."
+  ru: "Изменения сразу применяются к текущей теме и сохраняются в settings.json. Чтобы настроить другую тему, переключите её во вкладке «Интерфейс»."
+colors.reset:
+  en: "Reset to default"
+  ru: "Вернуть по умолчанию"
+colors.reset_all:
+  en: "Reset all"
+  ru: "Сбросить все"
+colors.group_base:
+  en: "Base"
+  ru: "Основа"
+colors.group_accent:
+  en: "Accent and selection"
+  ru: "Акцент и выделение"
+colors.group_chrome:
+  en: "Panels"
+  ru: "Панели"
+colors.group_grid:
+  en: "Data grid"
+  ru: "Таблица данных"
+colors.group_types:
+  en: "Data types"
+  ru: "Типы данных"
+colors.group_status:
+  en: "Status"
+  ru: "Состояния"
+colors.group_charts:
+  en: "Charts"
+  ru: "Графики"
+color.background:
+  en: "Window background"
+  ru: "Фон окна"
+color.foreground:
+  en: "Text"
+  ru: "Текст"
+color.card:
+  en: "Cards and dialogs"
+  ru: "Карточки и диалоги"
+color.primary:
+  en: "Accent"
+  ru: "Акцент"
+color.primary_fg:
+  en: "Text on accent"
+  ru: "Текст на акценте"
+color.primary_hover:
+  en: "Accent on hover"
+  ru: "Акцент при наведении"
+color.secondary:
+  en: "Secondary fill"
+  ru: "Вторичная заливка"
+color.muted_fg:
+  en: "Muted text"
+  ru: "Приглушённый текст"
+color.accent:
+  en: "Hover fill"
+  ru: "Заливка при наведении"
+color.accent_fg:
+  en: "Text on hover fill"
+  ru: "Текст на заливке"
+color.destructive:
+  en: "Destructive actions"
+  ru: "Опасные действия"
+color.destructive_hover:
+  en: "Destructive on hover"
+  ru: "Опасные при наведении"
+color.border:
+  en: "Borders"
+  ru: "Рамки"
+color.input:
+  en: "Input borders"
+  ru: "Рамки полей ввода"
+color.chart_1:
+  en: "Chart series 1"
+  ru: "Серия графика 1"
+color.chart_2:
+  en: "Chart series 2"
+  ru: "Серия графика 2"
+color.chart_3:
+  en: "Chart series 3"
+  ru: "Серия графика 3"
+color.chart_4:
+  en: "Chart series 4"
+  ru: "Серия графика 4"
+color.chart_5:
+  en: "Chart series 5"
+  ru: "Серия графика 5"
+color.toolbar:
+  en: "Toolbars and panels"
+  ru: "Панели инструментов"
+color.toolbar_border:
+  en: "Panel borders"
+  ru: "Рамки панелей"
+color.active_tab:
+  en: "Active tab"
+  ru: "Активная вкладка"
+color.inactive_tab:
+  en: "Tab bar"
+  ru: "Полоса вкладок"
+color.tree_bg:
+  en: "Explorer background"
+  ru: "Фон проводника"
+color.tree_hover:
+  en: "Row on hover"
+  ru: "Строка при наведении"
+color.tree_fg:
+  en: "Explorer text"
+  ru: "Текст проводника"
+color.selection:
+  en: "Selected object"
+  ru: "Выбранный объект"
+color.selection_fg:
+  en: "Text on selection"
+  ru: "Текст на выделении"
+color.selection_soft:
+  en: "Switched-on toggle"
+  ru: "Включённый переключатель"
+color.selection_soft_fg:
+  en: "Glyph on toggle"
+  ru: "Значок на переключателе"
+color.guide:
+  en: "Indent guides"
+  ru: "Направляющие отступов"
+color.table_header:
+  en: "Grid header"
+  ru: "Заголовок таблицы"
+color.table_border:
+  en: "Grid lines"
+  ru: "Линии таблицы"
+color.table_row_alt:
+  en: "Striped rows"
+  ru: "Чередующиеся строки"
+color.table_selected:
+  en: "Selected grid row"
+  ru: "Выбранная строка таблицы"
+color.statusbar:
+  en: "Status bar"
+  ru: "Строка состояния"
+color.statusbar_fg:
+  en: "Status bar text"
+  ru: "Текст строки состояния"
+color.conn_ok:
+  en: "Success"
+  ru: "Успех"
+color.conn_err:
+  en: "Error"
+  ru: "Ошибка"
+color.keyword:
+  en: "Booleans and keywords"
+  ru: "Логические значения и ключевые слова"
+color.string:
+  en: "Strings"
+  ru: "Строки"
+color.number:
+  en: "Numbers"
+  ru: "Числа"
+color.comment:
+  en: "Binary data and comments"
+  ru: "Двоичные данные и комментарии"
+color.date:
+  en: "Dates"
+  ru: "Даты"
+color.json:
+  en: "JSON"
+  ru: "JSON"
+color.uuid:
+  en: "UUID"
+  ru: "UUID"
+color.sidebar:
+  en: "Sidebar"
+  ru: "Боковая панель"
 settings.tab_keyboard:
   en: Keyboard
   ru: Клавиатура
@@ -187,9 +367,6 @@ update.later:
   en: "Later"
   ru: "Позже"
 
-sidebar.new_connection:
-  en: "New connection"
-  ru: "Новое подключение"
 sidebar.refresh:
   en: "Refresh"
   ru: "Обновить"
@@ -202,9 +379,27 @@ sidebar.disconnect:
 sidebar.active:
   en: "Active: %{name}"
   ru: "Активно: %{name}"
-tree.schemas:
-  en: "Schemas"
-  ru: "Схемы"
+sidebar.explorer:
+  en: "Explorer"
+  ru: "Проводник"
+tree.search:
+  en: "Search"
+  ru: "Поиск"
+tree.only_tables:
+  en: "Tables only"
+  ru: "Только таблицы"
+tree.collapse_all:
+  en: "Collapse all"
+  ru: "Свернуть всё"
+tree.query:
+  en: "Query in SQL editor"
+  ru: "Запрос в SQL-редакторе"
+tree.copy_name:
+  en: "Copy name"
+  ru: "Копировать имя"
+tree.more:
+  en: "Actions"
+  ru: "Действия"
 tree.last_failed:
   en: "Last connection attempt failed."
   ru: "Последняя попытка подключения не удалась."
@@ -233,14 +428,14 @@ common.new_table:
   en: "New table"
   ru: "Новая таблица"
 tree.tables:
-  en: "Tables (%{n})"
-  ru: "Таблицы (%{n})"
+  en: "Tables"
+  ru: "Таблицы"
 tree.views:
-  en: "Views (%{n})"
-  ru: "Представления (%{n})"
+  en: "Views"
+  ru: "Представления"
 tree.routines:
-  en: "Routines (%{n})"
-  ru: "Функции (%{n})"
+  en: "Routines"
+  ru: "Функции"
 tree.no_matches:
   en: "No matches for “%{q}”"
   ru: "Ничего не найдено по «%{q}»"

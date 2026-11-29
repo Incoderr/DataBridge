@@ -136,6 +136,7 @@ pub fn restore(cx: &mut App) -> bool {
         .unwrap_or(Language::En);
     rust_i18n::set_locale(lang.key());
     cx.set_global(CheckUpdates(s.check_updates));
+    crate::ui::colors::restore(&s.colors_dark, &s.colors_light, cx);
     // After gpui-component's init: the keymap captures its bindings.
     crate::ui::keymap::init(
         crate::ui::keymap::Preset::from_key(&s.keymap),
@@ -168,6 +169,8 @@ pub fn persist(cx: &App) {
         language: Language::current().key().into(),
         check_updates: check_updates(cx),
         keymap: crate::ui::keymap::preset(cx).key().into(),
+        colors_dark: crate::ui::colors::stored(cx).0,
+        colors_light: crate::ui::colors::stored(cx).1,
     });
 }
 
@@ -204,7 +207,7 @@ mod tests {
         assert_eq!(rust_i18n::t!("settings.title", locale = "ru"), "Настройки");
         assert_eq!(rust_i18n::t!("settings.title", locale = "en"), "Settings");
         assert_eq!(rust_i18n::t!("settings.title", locale = "de"), "Settings");
-        assert_eq!(rust_i18n::t!("tree.tables", locale = "ru", n = 3), "Таблицы (3)");
+        assert_eq!(rust_i18n::t!("tree.no_matches", locale = "ru", q = "x"), "Ничего не найдено по «x»");
     }
 
     /// Every `tr!("key")` / `t!("key")` under src/ui resolves in both

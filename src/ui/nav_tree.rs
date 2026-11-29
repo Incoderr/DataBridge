@@ -1,4 +1,9 @@
-//! Database explorer tree. Port of the web app's `fileTree.tsx`.
+//! Database explorer: the island right of the rail. Port of the web app's
+//! `fileTree.tsx`.
+//!
+//! schema → Tables / Views / Routines → object → columns. The connection
+//! itself is the panel's header, not a tree level, so objects sit two
+//! indents deep. Sizes come from `ui::tokens`.
 //!
 //! The tree body scrolls and is virtualized (`v_virtual_list`): every
 //! frame `visible_tree_rows` rebuilds a flat *data* model of the visible
@@ -12,15 +17,18 @@ use std::sync::Arc;
 
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, Context, Div, ElementId, FontWeight, Hsla, IntoElement, ParentElement,
-    SharedString, Stateful, Styled, Window, div, px, rgb, size, svg,
+    Anchor, AnyElement, App, ClickEvent, ClipboardItem, Context, Div, ElementId, FontWeight, Hsla,
+    IntoElement, MouseButton, ParentElement, SharedString, Stateful, Styled, WeakEntity, Window,
+    div, px, relative, size, svg,
 };
+use gpui_component::button::{Button, ButtonCustomVariant, ButtonVariants as _};
 use gpui_component::input::Input;
+use gpui_component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenu, PopupMenuItem};
 use gpui_component::scroll::Scrollbar;
-use gpui_component::menu::{ContextMenuExt as _, PopupMenuItem};
-use gpui_component::{h_flex, v_flex, v_virtual_list, Icon, IconName};
+use gpui_component::tooltip::Tooltip;
+use gpui_component::{h_flex, v_flex, v_virtual_list, Icon, IconName, Sizable as _, Size};
 
-use crate::core::model::{group_digits, ConnectionStatus, DbType, NodeKind, TableMeta};
+use crate::core::model::{group_digits, ConnectionStatus, NodeKind, TableMeta};
 use crate::ui::app::DataBridge;
 use crate::ui::theme;
 
@@ -28,58 +36,34 @@ pub type SelectedPath = Option<(String, String)>;
 
 // ---------------- row model ----------------
 
-/// Height of a regular tree row (groups + leaves).
-const ROW_H: f32 = 32.;
-/// Height of the per-schema tr!("tree.diagram") entry.
-const DIAGRAM_H: f32 = 26.;
 /// Empty-note metrics: `note_row` renders with exactly these, so the
 /// virtual list can position note rows without measuring them.
 const NOTE_PAD_Y: f32 = 28.;
 const NOTE_LINE_H: f32 = 18.;
 const NOTE_GAP: f32 = 4.;
 
+/// Fixed slots keep labels aligned on every level.
+const CHEVRON_W: f32 = 16.;
+const ICON_W: f32 = 18.;
+
 fn note_height(lines: usize) -> f32 {
     let lines = lines.max(1) as f32;
     NOTE_PAD_Y * 2. + lines * NOTE_LINE_H + (lines - 1.) * NOTE_GAP
 }
 
-/// The icon of a tree row, kept as data (not an element) so the row model
-/// stays cheap to rebuild every frame.
-#[derive(Clone)]
-pub(crate) enum TreeIcon {
-    /// Database brand glyph in the brand's color.
-    Brand(DbType),
-    /// An SVG from our asset set.
-    Glyph(&'static str, Hsla),
-    /// A lucide icon shipped with gpui-component.
-    Lucide(IconName, Hsla),
-}
-
 /// One visible tree row, as data. The virtual list converts only the
 /// on-screen range of these into elements.
 pub enum TreeRow {
-    /// Expandable group: connection, schemas, a schema, a kind group.
-    Parent {
-        depth: usize,
-        label: SharedString,
-        node_id: String,
-        icon: TreeIcon,
-        open: bool,
-        /// Schema rows render semibold.
-        bold: bool,
-    },
-    /// Table / view / routine — opens a records tab.
-    Leaf {
-        depth: usize,
-        meta: Arc<TableMeta>,
-        schema: String,
-        icon: TreeIcon,
-        selected: bool,
-    },
-    /// The per-schema entry to the relationships diagram.
-    Diagram { schema: String },
-    /// The per-schema tr!("common.new_table") entry (SQL stores only).
-    NewTable { schema: String },
+    /// A schema: expandable, with its diagram / new-table actions.
+    Schema { name: String, open: bool, can_create: bool },
+    /// Tables / Views / Routines of a schema.
+    Group { label: SharedString, count: usize, node_id: String, open: bool },
+    /// Table / view / routine — opens a records tab. `open` is `None` when
+    /// its columns are not known (routines, unopened Mongo collections);
+    /// `sql`: the store speaks SQL.
+    Leaf { meta: Arc<TableMeta>, schema: String, selected: bool, open: Option<bool>, sql: bool },
+    /// A column of an expanded table.
+    Column { meta: Arc<TableMeta>, schema: String, ix: usize },
     /// Empty-state / no-match note. Lines render single-line truncated at
     /// a fixed line height, so the height is exactly `note_height(len)`.
     Note { lines: Vec<String> },
@@ -90,29 +74,34 @@ impl TreeRow {
     /// known up-front — that is what makes the list virtualizable.
     fn height(&self) -> f32 {
         match self {
-            Self::Parent { .. } | Self::Leaf { .. } => ROW_H,
-            Self::Diagram { .. } | Self::NewTable { .. } => DIAGRAM_H,
+            Self::Schema { .. } | Self::Group { .. } | Self::Leaf { .. } => theme::ROW_H,
+            Self::Column { .. } => theme::ROW_DENSE_H,
             Self::Note { lines } => note_height(lines.len()),
         }
     }
 }
 
-fn brand_icon(t: DbType, size: f32) -> AnyElement {
-    svg()
-        .path(t.brand_icon())
-        .size(theme::scaled(size))
-        .flex_none()
-        .text_color(rgb(t.brand_color()))
-        .into_any_element()
+/// The `expanded` id of a table's column list.
+fn leaf_id(schema: &str, name: &str) -> String {
+    format!("t:{schema}:{name}")
 }
 
-fn glyph_icon(path: &'static str, color: Hsla, size: f32) -> AnyElement {
+fn glyph(path: impl Into<SharedString>, size: f32, color: Hsla) -> AnyElement {
     svg()
         .path(path)
         .size(theme::scaled(size))
         .flex_none()
         .text_color(color)
         .into_any_element()
+}
+
+/// Glyph of a table / view / routine in its kind's color.
+fn kind_glyph(kind: NodeKind, p: &theme::Palette) -> (&'static str, Hsla) {
+    match kind {
+        NodeKind::View => ("icons/eye.svg", p.chart_2),
+        NodeKind::Function | NodeKind::Procedure => ("icons/sigma.svg", p.chart_3),
+        _ => ("icons/table.svg", p.primary),
+    }
 }
 
 fn chevron(open: bool, color: Hsla) -> AnyElement {
@@ -122,28 +111,20 @@ fn chevron(open: bool, color: Hsla) -> AnyElement {
         IconName::ChevronRight
     };
     Icon::new(icon)
-        .size_4()
+        .size(theme::scaled(theme::ICON_SM))
         .text_color(color)
         .into_any_element()
 }
 
-fn render_icon(icon: &TreeIcon) -> AnyElement {
-    render_icon_recolored(icon, None)
-}
-
-/// Render a tree icon with an optional tint override. Selected leaf rows
-/// repaint their icon in the selection foreground — the primary-colored
-/// glyphs (tables) would otherwise melt into the equally primary
-/// selection background.
-fn render_icon_recolored(icon: &TreeIcon, recolor: Option<Hsla>) -> AnyElement {
-    match icon {
-        TreeIcon::Brand(t) => brand_icon(*t, 15.),
-        TreeIcon::Glyph(path, own) => glyph_icon(path, recolor.unwrap_or(*own), 15.),
-        TreeIcon::Lucide(name, own) => Icon::new(name.clone())
-            .size(theme::scaled(theme::ICON_LG))
-            .text_color(recolor.unwrap_or(*own))
-            .into_any_element(),
-    }
+/// A fixed-width, centered cell of a row (chevron, icon).
+fn slot(w: f32) -> Div {
+    div()
+        .w(theme::scaled(w))
+        .h_full()
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
 }
 
 impl DataBridge {
@@ -152,12 +133,8 @@ impl DataBridge {
         // Rebuild the flat visible-row model first (pure data), then let
         // the virtual list render only the on-screen slice of it.
         let selected = self.selected_path();
-        let rows = self.visible_tree_rows(&selected, &p);
+        let rows = self.visible_tree_rows(&selected);
         self.nav_rows = rows;
-        let conn = self
-            .active_conn
-            .as_ref()
-            .expect("render_nav_tree requires an active connection");
 
         v_flex()
             .id("nav-tree")
@@ -167,115 +144,20 @@ impl DataBridge {
             .h_full()
             .bg(p.tree_bg)
             .text_color(p.tree_fg)
-            .rounded_r(px(4.))
+            .rounded(px(theme::RADIUS_LG))
+            .border_1()
+            .border_color(p.toolbar_border)
             .overflow_hidden()
-            // tiny DataGrip title strip
+            .child(self.render_nav_header(&p, cx))
             .child(
-                h_flex()
-                    .h(theme::scaled(36.))
+                div()
                     .flex_none()
-                    .items_center()
-                    .gap_2()
-                    .px_2()
-                    .border_b_1()
-                    .border_color(p.toolbar_border)
-                    .bg(p.toolbar)
-                    .child(brand_icon(conn.db_type, 13.))
+                    .px(theme::scaled(theme::SPACE_MD))
+                    .pb(theme::scaled(theme::SPACE_MD))
                     .child(
-                        div()
-                            .text_size(theme::scaled(theme::TEXT_MD))
-                            .text_color(p.muted_fg)
-                            .min_w_0()
-                            .truncate()
-                            .child(conn.name.clone()),
-                    ),
-            )
-            // search / tools bar
-            .child(
-                h_flex()
-                    .flex_none()
-                    .h(theme::scaled(theme::TOOLBAR_H + 4.))
-                    .items_center()
-                    .gap_1()
-                    .px_2()
-                    .border_b_1()
-                    .border_color(p.toolbar_border)
-                    .child(
-                        h_flex()
-                            .flex_1()
-                            .min_w_0()
-                            .items_center()
-                            .child(
-                                div().flex_1().min_w_0().child(
-                                    Input::new(&self.search),
-                                ),
-                            )
-                            .when(!self.query.trim().is_empty(), |this| {
-                                this.child(
-                                    div()
-                                        .id("clear-search")
-                                        .size(theme::scaled(22.))
-                                        .ml(px(-24.))
-                                        .flex()
-                                        .flex_none()
-                                        .items_center()
-                                        .justify_center()
-                                        .cursor_pointer()
-                                        .rounded(px(2.))
-                                        .text_color(p.muted_fg)
-                                        .hover(move |s| s.text_color(p.foreground))
-                                        .child(Icon::new(IconName::Close).size_3p5())
-                                        .on_click(cx.listener(|this, _, window, cx| {
-                                            this.query.clear();
-                                            this.search.update(cx, |s, cx| s.set_value(String::new(), window, cx));
-                                            cx.notify();
-                                        })),
-                                )
-                            }),
-                    )
-                    .child(
-                        div()
-                            .id("tree-filter")
-                            .size(theme::scaled(theme::CONTROL_H))
-                            .flex()
-                            .flex_none()
-                            .items_center()
-                            .justify_center()
-                            .cursor_pointer()
-                            .rounded(px(4.))
-                            .hover(move |s| s.bg(p.tree_hover))
-                            .when(self.filter_only_tables, move |s| s.bg(p.accent))
-                            .child(
-                                svg()
-                                    .path("icons/filter.svg")
-                                    .size_4()
-                                    .text_color(if self.filter_only_tables { p.primary } else { p.muted_fg }),
-                            )
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.filter_only_tables = !this.filter_only_tables;
-                                cx.notify();
-                            })),
-                    )
-                    .child(
-                        div()
-                            .id("tree-reload")
-                            .size(theme::scaled(theme::CONTROL_H))
-                            .flex()
-                            .flex_none()
-                            .items_center()
-                            .justify_center()
-                            .cursor_pointer()
-                            .rounded(px(2.))
-                            .hover(move |s| s.bg(p.tree_hover))
-                            .child(
-                                svg()
-                                    .path("icons/redo-2.svg")
-                                    .size_4()
-                                    .text_color(p.muted_fg),
-                            )
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.refresh(cx);
-                            })),
+                        Input::new(&self.search)
+                            .prefix(glyph("icons/search.svg", theme::ICON_MD, p.muted_fg))
+                            .cleanable(true),
                     ),
             )
             // tree body — virtualized scroll: `nav_rows` is the flat model,
@@ -287,7 +169,7 @@ impl DataBridge {
                     .min_h_0()
                     .relative()
                     .overflow_hidden()
-                    .py(px(2.))
+                    .pb(theme::scaled(theme::SPACE_XS))
                     .child(
                         v_virtual_list(
                             cx.entity(),
@@ -328,52 +210,94 @@ impl DataBridge {
             )
     }
 
-    /// The flat list of visible tree rows, honoring expansion + search
-    /// filter. Pure data — cheap to rebuild every frame; only the
-    /// on-screen slice is ever turned into elements.
-    fn visible_tree_rows(&self, selected: &SelectedPath, p: &theme::Palette) -> Vec<TreeRow> {
+    /// Connection name over its database, and the tree's tools.
+    fn render_nav_header(&self, p: &theme::Palette, cx: &mut Context<Self>) -> impl IntoElement {
         let conn = self
             .active_conn
             .as_ref()
             .expect("render_nav_tree requires an active connection");
-        let q = self.query.trim().to_lowercase();
-        let schemas = &self.schemas;
-        let expanded = &self.expanded;
-        let can_create = self.can_create_tables();
+        let database = Some(conn.database.clone()).filter(|d| !d.is_empty() && *d != conn.name);
+        let only_tables = self.filter_only_tables;
 
+        h_flex()
+            .h(theme::scaled(theme::HEADER_H))
+            .flex_none()
+            .items_center()
+            .gap(theme::scaled(theme::SPACE_2XS))
+            .pl(theme::scaled(theme::SPACE_LG))
+            .pr(theme::scaled(theme::SPACE_SM))
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .child(
+                        div()
+                            .truncate()
+                            .text_size(theme::scaled(theme::TEXT_MD))
+                            .line_height(theme::scaled(18.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(conn.name.clone()),
+                    )
+                    .when_some(database, |this, db| {
+                        this.child(
+                            div()
+                                .truncate()
+                                .text_size(theme::scaled(theme::TEXT_XS))
+                                .line_height(theme::scaled(14.))
+                                .text_color(p.muted_fg)
+                                .child(db),
+                        )
+                    }),
+            )
+            .child(
+                Button::new("tree-filter")
+                    .ghost()
+                    .icon(Icon::empty().path("icons/filter.svg").text_color(if only_tables {
+                        p.selection_soft_fg
+                    } else {
+                        p.muted_fg
+                    }))
+                    .when(only_tables, |b| b.bg(p.selection_soft))
+                    .tooltip(tr!("tree.only_tables"))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.filter_only_tables = !this.filter_only_tables;
+                        cx.notify();
+                    })),
+            )
+            .child(
+                Button::new("tree-collapse")
+                    .ghost()
+                    .icon(Icon::empty().path("icons/collapse-all.svg").text_color(p.muted_fg))
+                    .tooltip(tr!("tree.collapse_all"))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.expanded.clear();
+                        cx.notify();
+                    })),
+            )
+            .child(
+                Button::new("tree-reload")
+                    .ghost()
+                    .icon(Icon::empty().path("icons/refresh-cw.svg").text_color(p.muted_fg))
+                    .tooltip(crate::ui::keymap::with_shortcut(
+                        tr!("sidebar.refresh"),
+                        "app.refresh",
+                        cx,
+                    ))
+                    .on_click(cx.listener(|this, _, _, cx| this.refresh(cx))),
+            )
+    }
+
+    /// The flat list of visible tree rows, honoring expansion + search
+    /// filter. Pure data — cheap to rebuild every frame; only the
+    /// on-screen slice is ever turned into elements.
+    fn visible_tree_rows(&self, selected: &SelectedPath) -> Vec<TreeRow> {
+        let conn = self
+            .active_conn
+            .as_ref()
+            .expect("render_nav_tree requires an active connection");
         let mut rows: Vec<TreeRow> = Vec::new();
 
-        let conn_open = expanded.contains("conn");
-        rows.push(TreeRow::Parent {
-            depth: 0,
-            label: SharedString::from(if conn.database.is_empty() {
-                conn.id.clone()
-            } else {
-                conn.database.clone()
-            }),
-            node_id: "conn".into(),
-            icon: TreeIcon::Brand(conn.db_type),
-            open: conn_open,
-            bold: false,
-        });
-        if !conn_open {
-            return rows;
-        }
-
-        let schemas_open = expanded.contains("schemas");
-        rows.push(TreeRow::Parent {
-            depth: 1,
-            label: tr!("tree.schemas").into(),
-            node_id: "schemas".into(),
-            icon: TreeIcon::Glyph("icons/cube.svg", p.muted_fg),
-            open: schemas_open,
-            bold: false,
-        });
-        if !schemas_open {
-            return rows;
-        }
-
-        if schemas.is_empty() {
+        if self.schemas.is_empty() {
             let hint = match conn.status {
                 ConnectionStatus::Error => tr!("tree.last_failed"),
                 ConnectionStatus::Disconnected => tr!("tree.not_open"),
@@ -385,145 +309,79 @@ impl DataBridge {
             return rows;
         }
 
+        let q = self.query.trim().to_lowercase();
         let matches = |label: &str| q.is_empty() || label.to_lowercase().contains(&q);
+        let can_create = self.can_create_tables();
+        let expanded = &self.expanded;
 
-        let mut visible_any = false;
-        for sch in schemas {
-            let tables: Vec<Arc<TableMeta>> = sch
-                .tables
-                .iter()
-                .filter(|t| matches(&t.name))
-                .cloned()
-                .collect();
-            let views: Vec<Arc<TableMeta>> = sch
-                .views
-                .iter()
-                .filter(|v| matches(&v.name))
-                .cloned()
-                .collect();
-            let funcs: Vec<Arc<TableMeta>> = sch
-                .functions
-                .iter()
-                .filter(|f| matches(&f.name))
-                .cloned()
-                .collect();
-            let keep = q.is_empty()
-                || matches(&sch.name)
-                || !tables.is_empty()
-                || !views.is_empty()
-                || !funcs.is_empty();
-            if !keep {
-                continue;
+        for sch in &self.schemas {
+            let filtered = |list: &[Arc<TableMeta>]| -> Vec<Arc<TableMeta>> {
+                list.iter().filter(|t| matches(&t.name)).cloned().collect()
+            };
+            // (id, label, objects, shown even when empty)
+            let mut groups = vec![(
+                "tables",
+                tr!("tree.tables"),
+                filtered(&sch.tables),
+                q.is_empty(),
+            )];
+            if !self.filter_only_tables {
+                groups.push(("views", tr!("tree.views"), filtered(&sch.views), false));
+                groups.push(("routines", tr!("tree.routines"), filtered(&sch.functions), false));
             }
-            visible_any = true;
-
-            let sid = format!("s:{}", sch.name);
-            let sch_open = expanded.contains(&sid);
-            rows.push(TreeRow::Parent {
-                depth: 2,
-                label: SharedString::from(sch.name.clone()),
-                node_id: sid,
-                icon: TreeIcon::Glyph("icons/cube.svg", p.foreground.opacity(0.8)),
-                open: sch_open,
-                bold: true,
-            });
-            if !sch_open {
+            if !matches(&sch.name) && groups.iter().all(|g| g.2.is_empty()) {
                 continue;
             }
 
-            // The schema-wide relationships diagram entry.
-            rows.push(TreeRow::Diagram {
-                schema: sch.name.clone(),
+            let open = expanded.contains(&format!("s:{}", sch.name));
+            rows.push(TreeRow::Schema {
+                name: sch.name.clone(),
+                open,
+                can_create,
             });
-            if can_create {
-                rows.push(TreeRow::NewTable {
-                    schema: sch.name.clone(),
-                });
+            if !open {
+                continue;
             }
 
-            // Tables group (shown when not filtering or non-empty)
-            if q.is_empty() || !tables.is_empty() {
-                let gid = format!("ss:{}:tables", sch.name);
-                let g_open = expanded.contains(&gid);
-                rows.push(TreeRow::Parent {
-                    depth: 3,
-                    label: tr!("tree.tables", n = tables.len()),
-                    node_id: gid,
-                    icon: TreeIcon::Glyph("icons/cube.svg", p.muted_fg),
-                    open: g_open,
-                    bold: false,
-                });
-                if g_open {
-                    for t in tables {
-                        rows.push(TreeRow::Leaf {
-                            depth: 4,
-                            meta: t.clone(),
-                            schema: sch.name.clone(),
-                            icon: TreeIcon::Glyph("icons/table.svg", p.primary),
-                            selected: selected
-                                .as_ref()
-                                .is_some_and(|(s, n)| s == &sch.name && n == &t.name),
-                        });
-                    }
+            for (key, label, objects, always) in groups {
+                if objects.is_empty() && !always {
+                    continue;
                 }
-            }
-
-            // Views group (hidden when filtering only tables)
-            if !self.filter_only_tables && !views.is_empty() {
-                let gid = format!("ss:{}:views", sch.name);
-                let g_open = expanded.contains(&gid);
-                rows.push(TreeRow::Parent {
-                    depth: 3,
-                    label: tr!("tree.views", n = views.len()),
-                    node_id: gid,
-                    icon: TreeIcon::Glyph("icons/cube.svg", p.muted_fg),
-                    open: g_open,
-                    bold: false,
+                let node_id = format!("ss:{}:{key}", sch.name);
+                let open = expanded.contains(&node_id);
+                rows.push(TreeRow::Group {
+                    label,
+                    count: objects.len(),
+                    node_id,
+                    open,
                 });
-                if g_open {
-                    for t in views {
-                        rows.push(TreeRow::Leaf {
-                            depth: 4,
-                            meta: t.clone(),
-                            schema: sch.name.clone(),
-                            icon: TreeIcon::Lucide(IconName::Eye, p.chart_2),
-                            selected: selected
-                                .as_ref()
-                                .is_some_and(|(s, n)| s == &sch.name && n == &t.name),
-                        });
-                    }
+                if !open {
+                    continue;
                 }
-            }
-
-            // Routines group (hidden when filtering only tables)
-            if !self.filter_only_tables && !funcs.is_empty() {
-                let gid = format!("ss:{}:routines", sch.name);
-                let g_open = expanded.contains(&gid);
-                rows.push(TreeRow::Parent {
-                    depth: 3,
-                    label: tr!("tree.routines", n = funcs.len()),
-                    node_id: gid,
-                    icon: TreeIcon::Glyph("icons/cube.svg", p.muted_fg),
-                    open: g_open,
-                    bold: false,
-                });
-                if g_open {
-                    for t in funcs {
-                        rows.push(TreeRow::Leaf {
-                            depth: 4,
-                            meta: t.clone(),
+                for meta in objects {
+                    let open = (!meta.columns.is_empty())
+                        .then(|| expanded.contains(&leaf_id(&sch.name, &meta.name)));
+                    rows.push(TreeRow::Leaf {
+                        meta: meta.clone(),
+                        schema: sch.name.clone(),
+                        selected: selected
+                            .as_ref()
+                            .is_some_and(|(s, n)| s == &sch.name && n == &meta.name),
+                        open,
+                        sql: can_create,
+                    });
+                    if open == Some(true) {
+                        rows.extend((0..meta.columns.len()).map(|ix| TreeRow::Column {
+                            meta: meta.clone(),
                             schema: sch.name.clone(),
-                            icon: TreeIcon::Glyph("icons/sigma.svg", p.chart_3),
-                            selected: selected
-                                .as_ref()
-                                .is_some_and(|(s, n)| s == &sch.name && n == &t.name),
-                        });
+                            ix,
+                        }));
                     }
                 }
             }
         }
 
-        if !visible_any {
+        if rows.is_empty() {
             rows.push(TreeRow::Note {
                 lines: vec![tr!("tree.no_matches", q = q).to_string()],
             });
@@ -536,282 +394,375 @@ impl DataBridge {
 /// Turn one model row into its element. Called only for visible rows.
 fn render_tree_row(row: &TreeRow, p: &theme::Palette, cx: &mut Context<DataBridge>) -> AnyElement {
     match row {
-        TreeRow::Parent {
-            depth,
-            label,
-            node_id,
-            icon,
-            open,
-            bold,
-        } => parent_row(
-            *depth,
-            label.clone(),
-            node_id.clone(),
-            render_icon(icon),
-            *open,
-            *bold,
-            p,
-            cx,
-        )
-        .into_any_element(),
-        TreeRow::Leaf {
-            depth,
-            meta,
-            schema,
-            icon,
-            selected,
-        } => {
-            let row = leaf_row(
-                *depth,
-                meta.clone(),
-                schema,
-                // On the selected row the icon shares the selection's
-                // foreground so the type-colored glyph stays visible.
-                render_icon_recolored(icon, selected.then(|| p.primary_fg)),
-                *selected,
-                p,
-                cx,
-            );
-            // Right-click menu for droppable objects (tables, views).
-            if meta.kind.drop_keyword().is_none() {
-                return row.into_any_element();
-            }
-            let app = cx.entity().downgrade();
-            let schema = schema.clone();
-            let meta = meta.clone();
-            row.context_menu(move |menu, _, _| {
-                let (open_app, drop_app) = (app.clone(), app.clone());
-                let (open_schema, drop_schema) = (schema.clone(), schema.clone());
-                let (open_meta, drop_meta) = (meta.clone(), meta.clone());
-                let drop_label = if meta.kind == NodeKind::View {
-                    tr!("tree.drop_view")
-                } else {
-                    tr!("tree.drop_table")
-                };
-                menu.item(PopupMenuItem::new(tr!("tree.open")).icon(IconName::ArrowRight).on_click(
-                    move |_, window, cx| {
-                        open_app
-                            .update(cx, |this, cx| {
-                                this.open_tab(&open_schema, open_meta.clone(), window, cx)
-                            })
-                            .ok();
-                    },
-                ))
-                .separator()
-                .item(PopupMenuItem::new(drop_label).icon(IconName::Delete).on_click(
-                    move |_, _, cx| {
-                        drop_app
-                            .update(cx, |this, cx| {
-                                this.ask_drop(&drop_schema, drop_meta.clone(), cx)
-                            })
-                            .ok();
-                    },
-                ))
-            })
-            .into_any_element()
+        TreeRow::Schema { name, open, can_create } => schema_row(name, *open, *can_create, p, cx),
+        TreeRow::Group { label, count, node_id, open } => {
+            group_row(label.clone(), *count, node_id, *open, p, cx)
         }
-        TreeRow::Diagram { schema } => diagram_row(schema, p, cx).into_any_element(),
-        TreeRow::NewTable { schema } => new_table_row(schema, p, cx).into_any_element(),
+        TreeRow::Leaf { meta, schema, selected, open, sql } => {
+            leaf_row(meta, schema, *selected, *open, *sql, p, cx)
+        }
+        TreeRow::Column { meta, schema, ix } => column_row(meta, schema, *ix, p, cx),
         TreeRow::Note { lines } => note_row(lines, p).into_any_element(),
     }
 }
 
-/// An expandable row: chevron + icon + label. Clicking toggles expansion.
-fn parent_row(
-    depth: usize,
-    label: SharedString,
-    node_id: String,
-    icon: AnyElement,
-    open: bool,
-    bold: bool,
-    p: &theme::Palette,
-    cx: &mut Context<DataBridge>,
-) -> Stateful<Div> {
-    let node = node_id.clone();
+/// What every row shares: height, inset from the island's edge, indent with
+/// its guide lines, soft corners, hover (`hover`: its fill — gpui allows
+/// one hover style per element).
+fn row_base(id: String, depth: usize, h: f32, hover: Hsla, p: &theme::Palette) -> Stateful<Div> {
+    let group = SharedString::from(id.clone());
     div()
-        .id(ElementId::Name(SharedString::from(node_id)))
-        .h(theme::scaled(ROW_H))
+        .id(ElementId::Name(id.into()))
+        .group(group)
+        .relative()
+        .h(theme::scaled(h))
+        .mx(theme::scaled(theme::SPACE_XS))
+        .pl(theme::scaled(theme::SPACE_XS + depth as f32 * theme::INDENT))
+        .pr(theme::scaled(theme::SPACE_SM))
         .flex()
         .items_center()
-        .gap(px(4.))
-        .mx(px(4.))
-        .rounded(px(4.))
-        .pr_2()
-        .pl(px(depth as f32 * 16. + 2.))
+        .gap(theme::scaled(theme::SPACE_XS))
+        .rounded(px(theme::RADIUS_SM))
         .text_size(theme::scaled(theme::TEXT_MD))
         .cursor_pointer()
-        .text_color(p.muted_fg)
-        .hover(move |s| s.bg(p.tree_hover))
-        // Fixed-width slots keep the icon at the same X position on every
-        // level — collapsed/expanded states never shift the labels.
-        .child(
+        .hover(move |s| s.bg(hover))
+        // Guides run under the chevrons of the levels above; schemas are
+        // roots and draw none.
+        .children((1..depth).map(|level| {
+            let x = theme::SPACE_XS + level as f32 * theme::INDENT + CHEVRON_W / 2.;
             div()
-                .w(theme::scaled(16.))
+                .absolute()
+                .top_0()
+                .left(theme::scaled(x))
                 .h_full()
-                .flex()
-                .flex_none()
-                .items_center()
-                .justify_center()
-                .child(chevron(open, p.muted_fg)),
-        )
-        .child(
-            div()
-                .w(theme::scaled(18.))
-                .h_full()
-                .flex()
-                .flex_none()
-                .items_center()
-                .justify_center()
-                .child(icon),
-        )
-        .child(
-            div()
-                .min_w_0()
-                .truncate()
-                .when(bold, |this| {
-                    this.font_weight(FontWeight::SEMIBOLD)
-                        .text_color(p.foreground)
-                })
-                .child(label),
-        )
-        .on_click(cx.listener(move |this, _, window, cx| {
-            this.toggle_node(&node, window, cx);
+                .w(px(1.))
+                .bg(p.guide)
         }))
 }
 
-/// A leaf row (table / view / routine). Clicking opens a tab.
-fn leaf_row(
-    depth: usize,
-    meta: Arc<TableMeta>,
-    schema: &str,
-    icon: AnyElement,
-    is_sel: bool,
+/// The muted number / type at a row's right edge.
+fn row_meta(text: impl Into<SharedString>, color: Hsla) -> Div {
+    div()
+        .flex_none()
+        .text_size(theme::scaled(theme::TEXT_XS))
+        .text_color(color)
+        .child(text.into())
+}
+
+/// A small icon button inside a row.
+fn row_action(
+    id: String,
+    path: &'static str,
+    tip: SharedString,
+    p: &theme::Palette,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> Stateful<Div> {
+    let (hover_bg, hover_fg) = (p.accent, p.foreground);
+    div()
+        .id(ElementId::Name(id.into()))
+        .size(theme::scaled(theme::ROW_ACTION))
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .rounded(px(theme::RADIUS_XS))
+        .text_color(p.muted_fg)
+        .hover(move |s| s.bg(hover_bg).text_color(hover_fg))
+        .tooltip(move |_, cx| cx.new(|_| Tooltip::new(tip.clone())).into())
+        // The row under it must not react to this click.
+        .on_click(move |e, window, cx| {
+            cx.stop_propagation();
+            on_click(e, window, cx);
+        })
+        .child(Icon::empty().path(path).size(theme::scaled(theme::ICON_MD)))
+}
+
+fn copy_item(name: String) -> PopupMenuItem {
+    PopupMenuItem::new(tr!("tree.copy_name"))
+        .icon(IconName::Copy)
+        .on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(name.clone())))
+}
+
+fn schema_row(
+    name: &str,
+    open: bool,
+    can_create: bool,
     p: &theme::Palette,
     cx: &mut Context<DataBridge>,
-) -> Stateful<Div> {
-    let count = if meta.row_count > 0 {
-        Some(group_digits(meta.row_count))
-    } else {
-        None
-    };
-    let node = (schema.to_string(), meta.clone());
-    div()
-        .id(ElementId::Name(SharedString::from(format!(
-            "t:{schema}:{}",
-            meta.name
-        ))))
-        .h(theme::scaled(ROW_H))
-        .flex()
-        .items_center()
-        .gap(px(4.))
-        .mx(px(4.))
-        .rounded(px(4.))
-        .pr_2()
-        .pl(px(depth as f32 * 16. + 2.))
-        .text_size(theme::scaled(theme::TEXT_MD))
-        .cursor_pointer()
-        .when(is_sel, |this| {
-            this.bg(p.tree_selected).text_color(p.primary_fg)
-        })
-        .when(!is_sel, |this| {
-            this.text_color(p.tree_fg)
-                .hover(move |s| s.bg(p.tree_hover))
-        })
-        // Same fixed slots as `parent_row`: chevron slot (empty for
-        // leaves) + icon slot, so labels align on every level.
-        .child(div().w(theme::scaled(16.)).h_full().flex_none())
+) -> AnyElement {
+    let node = format!("s:{name}");
+    let app = cx.entity().downgrade();
+    let (diagram, create, menu_name) = (name.to_string(), name.to_string(), name.to_string());
+    row_base(node.clone(), 0, theme::ROW_H, p.tree_hover, p)
+        .child(slot(CHEVRON_W).child(chevron(open, p.muted_fg)))
+        .child(slot(ICON_W).child(glyph("icons/database.svg", theme::ICON_MD, p.muted_fg)))
         .child(
             div()
-                .w(theme::scaled(18.))
-                .h_full()
-                .flex()
-                .flex_none()
-                .items_center()
-                .justify_center()
-                .child(icon),
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(p.tree_fg)
+                .child(name.to_string()),
         )
-        .child(div().min_w_0().truncate().child(meta.name.clone()))
-        .when_some(count, |this, c| {
-            this.child(
-                div()
-                    .ml_auto()
-                    .pl_2()
-                    .flex_none()
-                    .text_size(theme::scaled(theme::TEXT_XS))
-                    .text_color(if is_sel {
-                        p.primary_fg.opacity(0.8)
-                    } else {
-                        p.muted_fg
-                    })
-                    .child(c),
-            )
+        .child(row_action(
+            format!("d:{name}"),
+            "icons/schema.svg",
+            tr!("tree.diagram"),
+            p,
+            cx.listener(move |this, _, window, cx| this.open_diagram(&diagram, window, cx)),
+        ))
+        .when(can_create, |this| {
+            this.child(row_action(
+                format!("nt:{name}"),
+                "icons/plus.svg",
+                tr!("common.new_table"),
+                p,
+                cx.listener(move |this, _, window, cx| this.open_create_table(&create, window, cx)),
+            ))
         })
+        .on_click(cx.listener(move |this, _, window, cx| this.toggle_node(&node, window, cx)))
+        .context_menu(move |menu, _, _| {
+            let (diagram_app, create_app) = (app.clone(), app.clone());
+            let (diagram, create) = (menu_name.clone(), menu_name.clone());
+            let mut menu = menu.item(
+                PopupMenuItem::new(tr!("tree.diagram"))
+                    .icon(Icon::empty().path("icons/schema.svg"))
+                    .on_click(move |_, window, cx| {
+                        diagram_app
+                            .update(cx, |this, cx| this.open_diagram(&diagram, window, cx))
+                            .ok();
+                    }),
+            );
+            if can_create {
+                menu = menu.item(
+                    PopupMenuItem::new(tr!("common.new_table"))
+                        .icon(IconName::Plus)
+                        .on_click(move |_, window, cx| {
+                            create_app
+                                .update(cx, |this, cx| this.open_create_table(&create, window, cx))
+                                .ok();
+                        }),
+                );
+            }
+            menu.separator().item(copy_item(menu_name.clone()))
+        })
+        .into_any_element()
+}
+
+fn group_row(
+    label: SharedString,
+    count: usize,
+    node_id: &str,
+    open: bool,
+    p: &theme::Palette,
+    cx: &mut Context<DataBridge>,
+) -> AnyElement {
+    let node = node_id.to_string();
+    row_base(node.clone(), 1, theme::ROW_H, p.tree_hover, p)
+        .text_color(p.muted_fg)
+        .child(slot(CHEVRON_W).child(chevron(open, p.muted_fg)))
+        .child(div().flex_1().min_w_0().truncate().child(label))
+        .child(row_meta(count.to_string(), p.muted_fg))
+        .on_click(cx.listener(move |this, _, window, cx| this.toggle_node(&node, window, cx)))
+        .into_any_element()
+}
+
+/// A table / view / routine. A click opens its tab, the chevron its
+/// columns; the "⋮" shown on hover is the context menu.
+fn leaf_row(
+    meta: &Arc<TableMeta>,
+    schema: &str,
+    selected: bool,
+    open: Option<bool>,
+    sql: bool,
+    p: &theme::Palette,
+    cx: &mut Context<DataBridge>,
+) -> AnyElement {
+    let id = leaf_id(schema, &meta.name);
+    let group = SharedString::from(id.clone());
+    let (path, color) = kind_glyph(meta.kind, p);
+    // On the selected row everything takes the selection's foreground — the
+    // primary-colored table glyph would melt into the fill.
+    let (fg, sub, icon_color) = if selected {
+        (p.selection_fg, p.selection_fg, p.selection_fg)
+    } else {
+        (p.tree_fg, p.muted_fg, color)
+    };
+    let selection = p.selection;
+    let menu = LeafMenu {
+        app: cx.entity().downgrade(),
+        schema: schema.to_string(),
+        meta: meta.clone(),
+        sql,
+    };
+    let dropdown = menu.clone();
+    let node = (schema.to_string(), meta.clone());
+    let toggle = id.clone();
+
+    let hover = if selected { selection } else { p.tree_hover };
+    row_base(id.clone(), 2, theme::ROW_H, hover, p)
+        .text_color(fg)
+        .when(selected, |this| this.bg(selection))
+        .child(slot(CHEVRON_W).when_some(open, |this, open| {
+            this.child(
+                slot(CHEVRON_W)
+                    .id("chevron")
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        cx.stop_propagation();
+                        this.toggle_node(&toggle, window, cx);
+                    }))
+                    .child(chevron(open, sub)),
+            )
+        }))
+        .child(slot(ICON_W).child(glyph(path, theme::ICON_MD, icon_color)))
+        .child(div().flex_1().min_w_0().truncate().child(meta.name.clone()))
+        // Row count, swapped for the "⋮" while the row is hovered.
+        .child(
+            h_flex()
+                .relative()
+                .flex_none()
+                .justify_end()
+                .min_w(theme::scaled(theme::ROW_ACTION))
+                .h_full()
+                .when(meta.row_count > 0, |this| {
+                    this.child(
+                        row_meta(group_digits(meta.row_count), sub)
+                            .group_hover(group.clone(), |s| s.invisible()),
+                    )
+                })
+                .child(
+                    h_flex()
+                        .absolute()
+                        .top_0()
+                        .right_0()
+                        .h_full()
+                        .invisible()
+                        .group_hover(group, |s| s.visible())
+                        // Keep the press from opening the table.
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .child(
+                            Button::new(SharedString::from(format!("more:{id}")))
+                                .custom(
+                                    ButtonCustomVariant::new(cx)
+                                        .foreground(sub)
+                                        .hover(fg.opacity(0.14))
+                                        .active(fg.opacity(0.2)),
+                                )
+                                .with_size(Size::Size(px(theme::ROW_ACTION * p.scale)))
+                                .icon(IconName::EllipsisVertical)
+                                .tooltip(tr!("tree.more"))
+                                .dropdown_menu_with_anchor(Anchor::TopRight, move |m, _, _| {
+                                    dropdown.build(m)
+                                }),
+                        ),
+                ),
+        )
         .on_click(cx.listener(move |this, _, window, cx| {
             let (schema, meta) = &node;
             this.open_tab(schema, meta.clone(), window, cx);
         }))
+        .context_menu(move |m, _, _| menu.build(m))
+        .into_any_element()
 }
 
-/// The per-schema entry to the relationships diagram (opens the ERD tab).
-fn diagram_row(schema: &str, p: &theme::Palette, cx: &mut Context<DataBridge>) -> Stateful<Div> {
-    let schema = schema.to_string();
-    div()
-        .id(ElementId::Name(SharedString::from(format!("d:{schema}"))))
-        .h(theme::scaled(DIAGRAM_H))
-        .flex()
-        .items_center()
-        .gap(px(4.))
-        .mx(px(4.))
-        .rounded(px(4.))
-        .pr_2()
-        .pl(px(2. * 16. + 6.))
-        .text_size(theme::scaled(theme::TEXT_SM))
-        .cursor_pointer()
-        .text_color(p.muted_fg)
-        .hover(move |s| s.bg(p.tree_hover))
-        .child(div().w(theme::scaled(16.)).h_full().flex_none())
-        .child(
-            svg()
-                .path("icons/schema.svg")
-                .size(theme::scaled(14.))
-                .flex_none()
-                .text_color(p.primary.opacity(0.7)),
-        )
-        .child(div().min_w_0().truncate().child(tr!("tree.diagram")))
-        .on_click(cx.listener(move |this, _, window, cx| {
-            this.open_diagram(&schema, window, cx);
-        }))
+/// The menu of a table / view / routine: right click and "⋮".
+#[derive(Clone)]
+struct LeafMenu {
+    app: WeakEntity<DataBridge>,
+    schema: String,
+    meta: Arc<TableMeta>,
+    /// Offer a seeded query tab.
+    sql: bool,
 }
 
-/// The per-schema tr!("common.new_table") entry: a SQL tab with a `CREATE TABLE`
-/// template. Same metrics as `diagram_row`.
-fn new_table_row(schema: &str, p: &theme::Palette, cx: &mut Context<DataBridge>) -> Stateful<Div> {
-    let schema = schema.to_string();
-    div()
-        .id(ElementId::Name(SharedString::from(format!("nt:{schema}"))))
-        .h(theme::scaled(DIAGRAM_H))
-        .flex()
-        .items_center()
-        .gap(px(4.))
-        .mx(px(4.))
-        .rounded(px(4.))
-        .pr_2()
-        .pl(px(2. * 16. + 6.))
-        .text_size(theme::scaled(theme::TEXT_SM))
-        .cursor_pointer()
-        .text_color(p.muted_fg)
-        .hover(move |s| s.bg(p.tree_hover))
-        .child(div().w(theme::scaled(16.)).h_full().flex_none())
-        .child(
-            Icon::new(IconName::Plus)
-                .size_4()
-                .flex_none()
-                .text_color(p.primary.opacity(0.7)),
-        )
-        .child(div().min_w_0().truncate().child(tr!("common.new_table")))
-        .on_click(cx.listener(move |this, _, window, cx| {
-            this.open_create_table(&schema, window, cx);
-        }))
+impl LeafMenu {
+    fn item(
+        &self,
+        label: SharedString,
+        icon: Icon,
+        run: fn(&mut DataBridge, &str, Arc<TableMeta>, &mut Window, &mut Context<DataBridge>),
+    ) -> PopupMenuItem {
+        let Self { app, schema, meta, .. } = self.clone();
+        PopupMenuItem::new(label).icon(icon).on_click(move |_, window, cx| {
+            app.update(cx, |this, cx| run(this, &schema, meta.clone(), window, cx))
+                .ok();
+        })
+    }
+
+    fn build(&self, menu: PopupMenu) -> PopupMenu {
+        let mut menu = menu.item(self.item(
+            tr!("tree.open"),
+            Icon::new(IconName::ArrowRight),
+            |this, schema, meta, window, cx| this.open_tab(schema, meta, window, cx),
+        ));
+        if self.sql && self.meta.kind.drop_keyword().is_some() {
+            menu = menu.item(self.item(
+                tr!("tree.query"),
+                Icon::new(IconName::SquareTerminal),
+                |this, schema, meta, window, cx| this.open_select(schema, &meta.name, window, cx),
+            ));
+        }
+        menu = menu.item(copy_item(self.meta.name.clone()));
+        // Only droppable objects (tables, views).
+        if self.meta.kind.drop_keyword().is_some() {
+            let label = if self.meta.kind == NodeKind::View {
+                tr!("tree.drop_view")
+            } else {
+                tr!("tree.drop_table")
+            };
+            menu = menu.separator().item(self.item(
+                label,
+                Icon::empty().path("icons/trash.svg"),
+                |this, schema, meta, _, cx| this.ask_drop(schema, meta, cx),
+            ));
+        }
+        menu
+    }
+}
+
+/// A column of an expanded table: key / kind glyph, name, type. A click
+/// opens the table.
+fn column_row(
+    meta: &Arc<TableMeta>,
+    schema: &str,
+    ix: usize,
+    p: &theme::Palette,
+    cx: &mut Context<DataBridge>,
+) -> AnyElement {
+    let Some(col) = meta.columns.get(ix) else {
+        return div().into_any_element();
+    };
+    let icon = if col.primary_key {
+        glyph("icons/key.svg", theme::ICON_SM, p.number)
+    } else {
+        glyph("icons/column.svg", theme::ICON_SM, theme::kind_color(&col.kind, p))
+    };
+    let node = (schema.to_string(), meta.clone());
+    let name = col.name.clone();
+    row_base(
+        format!("c:{schema}:{}:{}", meta.name, col.name),
+        3,
+        theme::ROW_DENSE_H,
+        p.tree_hover,
+        p,
+    )
+    .text_size(theme::scaled(theme::TEXT_SM))
+    .text_color(p.tree_fg)
+    .child(slot(CHEVRON_W).child(icon))
+    .child(div().flex_1().min_w_0().truncate().child(col.name.clone()))
+    .child(
+        row_meta(col.type_.clone(), p.muted_fg)
+            .max_w(relative(0.45))
+            .truncate()
+            .font_family(theme::MONO_FONT),
+    )
+    .on_click(cx.listener(move |this, _, window, cx| {
+        let (schema, meta) = &node;
+        this.open_tab(schema, meta.clone(), window, cx);
+    }))
+    .context_menu(move |menu, _, _| menu.item(copy_item(name.clone())))
+    .into_any_element()
 }
 
 /// The empty-state / no-match note. Lines render single-line truncated at

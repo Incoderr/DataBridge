@@ -12,10 +12,10 @@ use gpui::prelude::*;
 use gpui::{App, ClickEvent, Context, Div, ExternalPaths, IntoElement, ParentElement, SharedString, Styled, Window, div, px, rgb, svg};
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::checkbox::Checkbox;
-use gpui_component::input::Input;
+use gpui_component::input::{Input, InputEvent};
 use gpui_component::{Disableable, Icon, IconName, Sizable, Size, h_flex, v_flex};
 
-use crate::core::model::{ConnectionStatus, DbConnection, DbType, SshAuth, SshConfig};
+use crate::core::model::{self, ConnectionStatus, DbConnection, DbType, SshAuth, SshConfig};
 use crate::core::registry;
 use crate::ui::app::{DataBridge, Draft, Phase};
 use crate::ui::theme;
@@ -297,12 +297,6 @@ impl DataBridge {
                                     .map(|(i, c)| {
                                         let id = c.id.clone();
                                         let id_forget = c.id.clone();
-                                        let status_color = match c.status {
-                                            ConnectionStatus::Connected => p.conn_ok,
-                                            ConnectionStatus::Error => p.conn_err,
-                                            ConnectionStatus::Disconnected => p.muted_fg,
-                                            ConnectionStatus::Connecting => p.primary,
-                                        };
                                         h_flex()
                                             .id(("existing", i))
                                             .w_full()
@@ -313,13 +307,6 @@ impl DataBridge {
                                             .rounded(px(8.))
                                             .cursor_pointer()
                                             .hover(move |s| s.bg(p.accent))
-                                            .child(
-                                                div()
-                                                    .size_2()
-                                                    .flex_none()
-                                                    .rounded_full()
-                                                    .bg(status_color),
-                                            )
                                             .child(
                                                 svg()
                                                     .path(c.db_type.brand_icon())
@@ -698,12 +685,15 @@ impl DataBridge {
                 .password
                 .update(cx, |s, cx| s.set_value(conn.password.clone(), window, cx));
         }
-        // A URL-created connection keeps its URL when re-edited.
+        // A URL-created connection keeps its URL when re-edited — shown
+        // with its secrets masked; they are put back on Connect.
         if let Some(url) = &conn.url {
             draft.url_mode = true;
+            let (masked, secrets) = model::mask_url_secrets(url, &Default::default());
+            draft.url_secrets = secrets;
             draft
                 .url
-                .update(cx, |s, cx| s.set_value(url.clone(), window, cx));
+                .update(cx, |s, cx| s.set_value(masked, window, cx));
         }
         if let Some(ssh) = &conn.ssh {
             draft.ssh_on = true;
@@ -967,7 +957,7 @@ impl DataBridge {
             None
         };
         if d.url_mode {
-            let url = val(&d.url);
+            let url = model::unmask_url_secrets(&val(&d.url), &d.url_secrets);
             if url.trim().is_empty() {
                 return Err(tr!("connect.need_url").into());
             }
@@ -1309,6 +1299,21 @@ impl Draft {
             DbType::ScyllaDb => "scylla://user:password@localhost:9042/keyspace",
         };
         url.update(cx, |s, cx| s.set_placeholder(url_placeholder, window, cx));
+        // A typed or pasted password leaves the field as soon as the URL
+        // shows it (`user:pass@`, `?password=`): it is kept in
+        // `url_secrets` and the field shows the mask.
+        cx.subscribe_in(&url, window, |this, state, ev: &InputEvent, window, cx| {
+            if !matches!(ev, InputEvent::Change) || this.wizard.draft.url != *state {
+                return;
+            }
+            let text = state.read(cx).value().to_string();
+            let (masked, found) = model::mask_url_secrets(&text, &this.wizard.draft.url_secrets);
+            if masked != text {
+                this.wizard.draft.url_secrets.merge(found);
+                state.update(cx, |s, cx| s.set_value(masked, window, cx));
+            }
+        })
+        .detach();
         let host = mk(host, window, cx);
         let port = mk(&t.default_port().to_string(), window, cx);
         let database = mk(database, window, cx);
@@ -1337,6 +1342,7 @@ impl Draft {
             url_mode: false,
             name,
             url,
+            url_secrets: Default::default(),
             host,
             port,
             database,

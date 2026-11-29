@@ -54,6 +54,8 @@ pub struct Draft {
     pub url_mode: bool,
     pub name: Entity<InputState>,
     pub url: Entity<InputState>,
+    /// Secrets taken out of `url` (it shows `model::SECRET_MASK` instead).
+    pub url_secrets: crate::core::model::UrlSecrets,
     pub host: Entity<InputState>,
     pub port: Entity<InputState>,
     pub database: Entity<InputState>,
@@ -129,6 +131,8 @@ pub struct DataBridge {
     pub filter_only_tables: bool,
     pub nav_width: f32,
     pub resizing_nav: bool,
+    /// The explorer island is shown (toggled from the rail).
+    pub show_nav: bool,
     /// AI chat panel width (logical px), dragged by the `ai-splitter`.
     pub ai_width: f32,
     pub resizing_ai: bool,
@@ -143,6 +147,11 @@ pub struct DataBridge {
     pub show_settings: bool,
     /// Settings dialog tab.
     pub settings_tab: SettingsTab,
+    /// Settings → Colors: one picker per palette token, built for the theme
+    /// mode in `color_pickers_dark` (rebuilt when the mode changed).
+    pub color_pickers: Vec<(&'static str, Entity<gpui_component::color_picker::ColorPickerState>)>,
+    pub color_pickers_dark: Option<bool>,
+    pub color_subs: Vec<gpui::Subscription>,
     /// The window root's focus: app-wide shortcuts (`keymap::Scope::App`)
     /// need a focused element under the root's key context.
     pub focus: gpui::FocusHandle,
@@ -172,7 +181,7 @@ pub struct DataBridge {
 
 impl DataBridge {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let search = cx.new(|cx| InputState::new(window, cx).placeholder("schema.table…"));
+        let search = cx.new(|cx| InputState::new(window, cx).placeholder(tr!("tree.search")));
         cx.subscribe(&search, |this, _, event, cx| {
             if matches!(event, InputEvent::Change) {
                 this.query = this.search.read(cx).value().to_string();
@@ -220,12 +229,16 @@ impl DataBridge {
             filter_only_tables: false,
             nav_width: 288.0,
             resizing_nav: false,
+            show_nav: true,
             ai_width: 380.0,
             resizing_ai: false,
             nav_rows: Vec::new(),
             tree_scroll: VirtualListScrollHandle::new(),
             show_settings: false,
             settings_tab: SettingsTab::Interface,
+            color_pickers: Vec::new(),
+            color_pickers_dark: None,
+            color_subs: Vec::new(),
             focus: cx.focus_handle(),
             query_seq: 0,
             schemas_id: 0,
@@ -316,6 +329,13 @@ impl DataBridge {
         };
         if let Some(sql) = create_table_template(t, schema) {
             self.open_query_tab_with(Some(sql), window, cx);
+        }
+    }
+
+    /// "Query in SQL editor": a tab seeded with a `SELECT` of the table.
+    pub fn open_select(&mut self, schema: &str, name: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(t) = self.active_conn.as_ref().map(|c| c.db_type) {
+            self.open_query_tab_with(Some(select_template(t, schema, name)), window, cx);
         }
     }
 
@@ -626,7 +646,7 @@ impl DataBridge {
         self.schemas.clear();
         self.clear_tabs();
         self.query.clear();
-        self.expanded = HashSet::from(["conn".to_string(), "schemas".to_string()]);
+        self.expanded = HashSet::new();
         // Fresh tree for the new connection — also resets the tree scroll.
         self.nav_rows.clear();
         self.tree_scroll = VirtualListScrollHandle::new();
@@ -663,6 +683,21 @@ impl DataBridge {
         .detach();
 
         cx.notify();
+    }
+
+    /// A statement changed the database (a query tab, the AI chat): show it
+    /// everywhere without a manual refresh — every open records grid
+    /// reloads its page (stale-guarded by its own `load_id`), the tree its
+    /// objects and row counts, and after DDL the diagrams their relations.
+    pub fn data_changed(&mut self, ddl: bool, cx: &mut Context<Self>) {
+        for view in self.views.values() {
+            match view {
+                WorkspaceView::Records(v) => v.update(cx, |v, cx| v.reload(cx)),
+                WorkspaceView::Diagram(d) if ddl => d.update(cx, |d, cx| d.reload(cx)),
+                _ => {}
+            }
+        }
+        self.reload_schemas(cx);
     }
 
     /// Re-introspect the active connection after DDL ran in a query tab
@@ -792,8 +827,6 @@ impl DataBridge {
 
     fn initial_expanded(schemas: &[SchemaMeta]) -> HashSet<String> {
         let mut s = HashSet::new();
-        s.insert("conn".into());
-        s.insert("schemas".into());
         for sch in schemas {
             s.insert(format!("s:{}", sch.name));
             s.insert(format!("ss:{}:tables", sch.name));
@@ -805,8 +838,6 @@ impl DataBridge {
 
     /// Auto-expand every group when a search query is active.
     fn expand_all_for_query(&mut self) {
-        self.expanded.insert("conn".into());
-        self.expanded.insert("schemas".into());
         for sch in &self.schemas {
             self.expanded.insert(format!("s:{}", sch.name));
             self.expanded.insert(format!("ss:{}:tables", sch.name));
@@ -907,7 +938,7 @@ impl Render for DataBridge {
             }))
             .child(content)
             .when(show_settings, |this| {
-                this.child(self.render_settings_dialog(cx))
+                this.child(self.render_settings_dialog(window, cx))
             })
             .when(self.pending_drop.is_some(), |this| {
                 this.child(self.render_drop_dialog(cx))
@@ -982,8 +1013,10 @@ impl DataBridge {
                     cx.notify();
                 } else if this.resizing_nav {
                     let x: f32 = e.position.x.into();
-                    let new_w = (x - 60.0).clamp(180.0, 560.0);
-                    this.nav_width = new_w;
+                    // The island starts after the frame padding, the rail
+                    // and the gap between them.
+                    let left = (theme::RAIL_W + theme::SPACE_SM * 2.) * theme::palette(cx).scale;
+                    this.nav_width = (x - left).clamp(180.0, 560.0);
                     cx.notify();
                 }
             }))
@@ -1028,64 +1061,42 @@ impl DataBridge {
             .child(
                 h_flex()
                     .h_full()
-                    .p_2()
-                    .gap_1()
+                    .p(theme::scaled(theme::SPACE_SM))
                     .child(self.render_sidebar(cx))
-                    .child(self.render_nav_tree(cx))
-                    .child(
-                        div()
-                            .id("nav-splitter")
-                            .w(px(6.))
-                            .h_full()
-                            .flex_none()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .cursor_col_resize()
-                            .hover(move |s| s.bg(p.primary.opacity(0.35)))
-                            .when(self.resizing_nav, move |s| s.bg(p.primary))
-                            .child(
-                                div()
-                                    .w(px(1.))
-                                    .h_full()
-                                    .bg(p.toolbar_border),
-                            )
-                            .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| {
-                                this.resizing_nav = true;
-                                cx.notify();
-                            })),
-                    )
+                    // The splitters are the gaps between the islands.
+                    .child(div().w(theme::scaled(theme::SPACE_SM)).flex_none())
+                    .when(self.show_nav, |this| {
+                        this.child(self.render_nav_tree(cx)).child(
+                            splitter("nav-splitter", self.resizing_nav, &p).on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|this, _, _, cx| {
+                                    this.resizing_nav = true;
+                                    cx.notify();
+                                }),
+                            ),
+                        )
+                    })
                     .child(
                         v_flex()
                             .id("workspace")
                             .flex_1()
                             .min_w_0()
                             .h_full()
-                            .rounded_r(px(4.))
+                            .relative()
                             .overflow_hidden()
                             .child(match self.dock.clone().filter(|_| !self.tabs.is_empty()) {
                                 // Tabs live in the dock: drag one by its
                                 // title to split the workspace.
                                 Some(dock) => div().flex_1().min_h_0().child(dock).into_any_element(),
                                 None => self.render_empty_state(cx).into_any_element(),
-                            }),
+                            })
+                            .children(island_corners(&p)),
                     )
                     .when_some(
                         self.ai_chat.clone().filter(|_| self.show_ai),
                         |this, chat| {
                             this.child(
-                                div()
-                                    .id("ai-splitter")
-                                    .w(px(6.))
-                                    .h_full()
-                                    .flex_none()
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .cursor_col_resize()
-                                    .hover(move |s| s.bg(p.primary.opacity(0.35)))
-                                    .when(self.resizing_ai, move |s| s.bg(p.primary))
-                                    .child(div().w(px(1.)).h_full().bg(p.toolbar_border))
+                                splitter("ai-splitter", self.resizing_ai, &p)
                                     .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| {
                                         this.resizing_ai = true;
                                         cx.notify();
@@ -1096,11 +1107,10 @@ impl DataBridge {
                                     .w(px(self.ai_width))
                                     .h_full()
                                     .flex_none()
-                                    .rounded(px(4.))
-                                    .border_1()
-                                    .border_color(p.toolbar_border)
+                                    .relative()
                                     .overflow_hidden()
-                                    .child(chat),
+                                    .child(chat)
+                                    .children(island_corners(&p)),
                             )
                         },
                     ),
@@ -1283,7 +1293,7 @@ impl DataBridge {
             .child(card)
     }
 
-    fn render_settings_dialog(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_settings_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         use gpui::FontWeight;
         let p = theme::palette(cx);
         let tab = self.settings_tab;
@@ -1297,7 +1307,8 @@ impl DataBridge {
             .border_color(p.border)
             .bg(p.toolbar);
         for (t, icon, label) in [
-            (SettingsTab::Interface, Icon::new(IconName::Palette), t!("settings.tab_interface")),
+            (SettingsTab::Interface, Icon::new(IconName::Settings), t!("settings.tab_interface")),
+            (SettingsTab::Colors, Icon::new(IconName::Palette), t!("settings.tab_colors")),
             (SettingsTab::Keyboard, Icon::empty().path("icons/keyboard.svg"), t!("settings.tab_keyboard")),
             (SettingsTab::Updates, Icon::empty().path("icons/refresh-cw.svg"), t!("update.section")),
         ] {
@@ -1326,6 +1337,7 @@ impl DataBridge {
 
         let body = match tab {
             SettingsTab::Interface => self.render_settings_interface(cx).into_any_element(),
+            SettingsTab::Colors => self.render_settings_colors(window, cx).into_any_element(),
             SettingsTab::Keyboard => self.render_settings_keyboard(cx).into_any_element(),
             SettingsTab::Updates => v_flex()
                 .gap_2()
@@ -1422,6 +1434,140 @@ impl DataBridge {
             .justify_center()
             .child(backdrop)
             .child(card)
+    }
+
+    /// Settings → Colors: every palette token of the current theme mode with
+    /// a picker (swatch + popover with hex / HSL), its hex value and a
+    /// reset. A change applies at once (`theme::reapply`) and is saved.
+    fn render_settings_colors(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        use gpui_component::color_picker::{ColorPicker, ColorPickerEvent, ColorPickerState};
+        let dark = cx.theme().is_dark();
+        if self.color_pickers_dark != Some(dark) {
+            self.color_pickers_dark = Some(dark);
+            self.color_subs.clear();
+            let pal = theme::palette(cx);
+            let mut pickers = Vec::new();
+            for &token in theme::TOKENS {
+                let mut probe = pal;
+                let value = probe.token_mut(token).map(|c| *c).unwrap_or_default();
+                let state = cx.new(|cx| ColorPickerState::new(window, cx).default_value(value));
+                self.color_subs.push(cx.subscribe_in(
+                    &state,
+                    window,
+                    move |this, _, ev: &ColorPickerEvent, window, cx| {
+                        let ColorPickerEvent::Change(color) = ev;
+                        crate::ui::colors::set(token, *color, dark, cx);
+                        this.colors_changed(window, cx);
+                    },
+                ));
+                pickers.push((token, state));
+            }
+            self.color_pickers = pickers;
+        }
+
+        let p = theme::palette(cx);
+        let mut body = v_flex().gap_3().child(
+            h_flex()
+                .items_start()
+                .gap_3()
+                .child(
+                    v_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .gap_1()
+                        .child(settings_section(
+                            if dark { t!("colors.title_dark") } else { t!("colors.title_light") }.into_owned(),
+                            &p,
+                        ))
+                        .child(
+                            div()
+                                .text_size(theme::scaled(theme::TEXT_SM))
+                                .text_color(p.muted_fg)
+                                .child(t!("colors.hint").into_owned()),
+                        ),
+                )
+                .child(
+                    Button::new("colors-reset-all")
+                        .outline()
+                        .icon(Icon::empty().path("icons/undo-2.svg"))
+                        .label(t!("colors.reset_all").into_owned())
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            crate::ui::colors::reset_all(dark, cx);
+                            this.color_pickers_dark = None;
+                            this.colors_changed(window, cx);
+                        })),
+                ),
+        );
+        for (group, tokens) in crate::ui::colors::GROUPS {
+            let mut rows = v_flex().gap(px(2.));
+            for &token in *tokens {
+                let Some((_, state)) = self.color_pickers.iter().find(|(t, _)| *t == token) else {
+                    continue;
+                };
+                let custom = crate::ui::colors::get(token, dark, cx).is_some();
+                let mut probe = p;
+                let hex = probe.token_mut(token).map(|c| crate::ui::colors::to_hex(*c)).unwrap_or_default();
+                let reset_state = state.clone();
+                let label_key = format!("color.{token}");
+                let label = rust_i18n::t!(&label_key).into_owned();
+                rows = rows.child(
+                    h_flex()
+                        .h(theme::scaled(theme::CONTROL_H + 4.))
+                        .items_center()
+                        .gap_2()
+                        .child(ColorPicker::new(state))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .text_size(theme::scaled(theme::TEXT_MD))
+                                .text_color(p.foreground)
+                                .when(custom, |d| d.font_weight(FontWeight::MEDIUM))
+                                .child(label),
+                        )
+                        .child(
+                            div()
+                                .flex_none()
+                                .text_size(theme::scaled(theme::TEXT_XS))
+                                .font_family(theme::MONO_FONT)
+                                .text_color(p.muted_fg)
+                                .child(format!("{token}  {hex}")),
+                        )
+                        .child(
+                            div()
+                                .flex_none()
+                                .w(theme::scaled(theme::CONTROL_H))
+                                .when(custom, |d| {
+                                    d.child(
+                                        Button::new(SharedString::from(format!("color-reset-{token}")))
+                                            .ghost()
+                                            .icon(Icon::empty().path("icons/undo-2.svg"))
+                                            .tooltip(t!("colors.reset").into_owned())
+                                            .on_click(cx.listener(move |this, _, window, cx| {
+                                                crate::ui::colors::set(token, None, dark, cx);
+                                                if let Some(c) = crate::ui::colors::builtin(token, dark) {
+                                                    reset_state.update(cx, |s, cx| s.set_value(c, window, cx));
+                                                }
+                                                this.colors_changed(window, cx);
+                                            })),
+                                    )
+                                }),
+                        ),
+                );
+            }
+            body = body
+                .child(settings_section(t!(*group).into_owned(), &p))
+                .child(rows);
+        }
+        body
+    }
+
+    /// A color was set or reset: repaint everything with it and save.
+    fn colors_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        theme::reapply(Some(window), cx);
+        crate::ui::settings::persist(cx);
+        cx.notify();
     }
 
     /// Settings → Interface: scale, theme, language.
@@ -1620,6 +1766,7 @@ impl DataBridge {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SettingsTab {
     Interface,
+    Colors,
     Keyboard,
     Updates,
 }
@@ -1685,6 +1832,70 @@ fn kbd(text: String, p: &theme::Palette) -> gpui::Div {
         .font_family(theme::MONO_FONT)
         .text_color(p.foreground)
         .child(text)
+}
+
+/// Round an island whose content paints edge to edge (the dock, the AI
+/// chat): gpui clips `overflow_hidden` to a rectangle, so the corners are
+/// covered instead — a frame-colored ring whose inner edge is the island's
+/// rounded outline (clipped by the island to its corners), then the
+/// hairline. Both are last children without ids: no hitbox, the mouse
+/// reaches the content under them.
+fn island_corners(p: &theme::Palette) -> [gpui::Div; 2] {
+    let r = theme::RADIUS_LG;
+    [
+        div()
+            .absolute()
+            .top(px(-r))
+            .left(px(-r))
+            .right(px(-r))
+            .bottom(px(-r))
+            .border(px(r))
+            .border_color(p.background)
+            .rounded(px(2. * r)),
+        div()
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full()
+            .border_1()
+            .border_color(p.toolbar_border)
+            .rounded(px(r)),
+    ]
+}
+
+/// The draggable gap between two islands: empty until hovered or dragged,
+/// then a short accent handle.
+fn splitter(id: &'static str, active: bool, p: &theme::Palette) -> gpui::Stateful<gpui::Div> {
+    let accent = p.primary;
+    div()
+        .id(id)
+        .group(id)
+        .w(theme::scaled(theme::SPACE_SM))
+        .h_full()
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_center()
+        .cursor_col_resize()
+        .child(
+            div()
+                .w(px(2.))
+                .h(theme::scaled(48.))
+                .rounded_full()
+                .when(active, |this| this.bg(accent))
+                .group_hover(id, move |s| s.bg(accent)),
+        )
+}
+
+/// The starter query of a table. Names come from introspection and are
+/// always quoted (keywords, mixed case), per dialect.
+fn select_template(t: DbType, schema: &str, name: &str) -> String {
+    let quote = |s: &str| match t {
+        DbType::MySql | DbType::MariaDb => format!("`{}`", s.replace('`', "``")),
+        DbType::ClickHouse => format!("`{}`", s.replace('\\', "\\\\").replace('`', "\\`")),
+        _ => format!("\"{}\"", s.replace('"', "\"\"")),
+    };
+    format!("SELECT *\nFROM {}.{}\nLIMIT 100;", quote(schema), quote(name))
 }
 
 /// The "New table" starter statement per SQL dialect; `None` for stores

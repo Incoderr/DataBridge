@@ -373,6 +373,7 @@ impl QueryView {
         self.run_id += 1;
         let id = self.run_id;
         let ddl = is_ddl(&sql);
+        let writes = ddl || !crate::core::model::is_select_like(&sql);
         cx.notify();
         let cancel = CancelToken::new();
         self.cancel = Some(cancel.clone());
@@ -392,16 +393,17 @@ impl QueryView {
                         // the server's "canceling statement" error) is moot.
                         _ if cancelled => {
                             q.cancelled = true;
-                            // A DDL statement may have committed anyway.
-                            if ddl {
-                                q.app.update(cx, |app, cx| app.reload_schemas(cx)).ok();
+                            // A write may have committed anyway.
+                            if writes {
+                                q.app.update(cx, |app, cx| app.data_changed(ddl, cx)).ok();
                             }
                         }
                         Ok(Ok(page)) => {
                             q.apply_result(page, window, cx);
-                            // New / dropped / altered objects: refresh the tree.
-                            if ddl {
-                                q.app.update(cx, |app, cx| app.reload_schemas(cx)).ok();
+                            // Changed rows / objects: refresh the open grids
+                            // and the tree.
+                            if writes {
+                                q.app.update(cx, |app, cx| app.data_changed(ddl, cx)).ok();
                             }
                         }
                         Ok(Err(e)) => q.error = Some(e.message().to_string()),

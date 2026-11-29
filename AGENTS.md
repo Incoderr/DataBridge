@@ -88,8 +88,8 @@ src/
   ui/
     app.rs        # root entity DataBridge: connections, tabs, wizard state
     connect.rs    # connection wizard renders (impl DataBridge)
-    sidebar.rs    # sidebar chrome
-    nav_tree.rs   # explorer tree (virtualized: flat row model + v_virtual_list + overlay Scrollbar)
+    sidebar.rs    # the left rail: active connection, panel toggles, settings
+    nav_tree.rs   # explorer island (virtualized: flat row model + v_virtual_list + overlay Scrollbar)
     workspace.rs  # tab model + records grid (RecordsView entity, RecordsDelegate) + the simplified record editor modal
     panes.rs      # workspace tabs as dock panels (WorkspacePanel in a gpui-component DockArea)
     workspace/documents.rs # document stores: JSON cards, field tree, whole-document editor
@@ -100,7 +100,9 @@ src/
     ai_chat.rs    # right-hand AI chat panel (AiChatView entity), toggled from the left rail
     chart.rs      # draws core::chart data with gpui-component charts (bar/line/area/pie)
     update.rs     # updater UI: startup check, bottom-right "update available" card, Settings → Updates
-    theme.rs      # dark/light palettes, Palette struct, MONO_FONT
+    theme.rs      # dark/light palettes, Palette struct (+ TOKENS / token_mut), MONO_FONT
+    colors.rs     # Settings → Colors: user overrides of any palette token, per theme mode
+    tokens.rs     # design tokens: spacing, radii, type scale, heights, icon sizes (re-exported by theme)
     settings.rs   # UiScale global
     assets.rs     # AssetSource: brand icons, extra lucide icons, fallback to gpui-kit-assets
 ```
@@ -368,8 +370,8 @@ with the generated rows (`simple_select`); any other statement gets a
   editor behind a draggable divider (`v_resizable`, state in
   `QueryView::split`); otherwise the editor fills the tab and DDL/DML
   report in the toolbar status. `model::is_select_like` (first keyword after comments, plus
-  DML `RETURNING`) picks fetch vs execute. "New table" (tree row per
-  schema + the empty workspace) seeds a dialect `CREATE TABLE`; DDL runs
+  DML `RETURNING`) picks fetch vs execute. "New table" (button on the
+  schema row + the empty workspace) seeds a dialect `CREATE TABLE`; DDL runs
   reload the tree via `DataBridge::reload_schemas` (stale-guarded by
   `schemas_id`).
 - Charts of query results (`core/chart.rs` + `ui/chart.rs`, header of
@@ -412,8 +414,15 @@ with the generated rows (`simple_select`); any other statement gets a
   scrolls). `ui/completion.rs` reads `DataBridge::schemas` per request —
   attach the provider only after `set_value` (it fires the trigger while
   `DataBridge` is leased).
-- Tree context menu (`ui/nav_tree.rs`, gpui-component `context_menu`):
-  Open / Drop table… on tables and views → confirmation dialog
+- Explorer tree (`ui/nav_tree.rs`): schema → Tables / Views / Routines →
+  object → columns; the connection is the panel header, not a level. A
+  click opens an object's tab, its chevron the columns (`t:<schema>:<name>`
+  in `DataBridge::expanded`; no chevron while the columns are unknown).
+  The schema row carries its diagram / new-table buttons. The rail's
+  Explorer button hides the panel (`show_nav`, not persisted).
+- Tree context menu (`LeafMenu`: right click or the row's "⋮"):
+  Open / Query in SQL editor (seeded `SELECT`, SQL stores only) / Copy
+  name / Drop table… on tables and views → confirmation dialog
   (`render_drop_dialog`, stale-guarded by `drop_id`); success closes the
   object's tabs and reloads the tree. The mock records drops per session.
 - Records grid filter / sort / export (`ui/workspace/filter.rs`,
@@ -545,7 +554,33 @@ with the generated rows (`simple_select`); any other statement gets a
   is focused. Tooltips show keys via `keymap::with_shortcut`. A new
   command needs a row, a `keys.<id>` label in both languages
   (`command_table_is_consistent`) and a handler in its scope.
-- Control sizing (`ui/theme.rs` constants): strips (toolbars, pane
+- Design tokens (`ui/tokens.rs`, used as `theme::…`): spacing on a 2 / 4
+  px grid (`SPACE_*`), concentric radii (`RADIUS_XS..LG` = 4 / 6 / 8 / 10:
+  row action, row / control, rail button, island), `ROW_H` 28 /
+  `ROW_DENSE_H` 24, `INDENT`, `ROW_ACTION`, `RAIL_*`, `ICON_SM..XL`. Colors:
+  the current object = solid `selection` / `selection_fg` (≥ 4.5:1, unlike
+  white on `primary`), a switched-on toggle = `selection_soft`(`_fg`).
+  Panels are islands (`RADIUS_LG`, hairline border) on the `background`
+  frame, splitters are the gaps between them. **Only the rail, the explorer,
+  the islands and the splitters are on the tokens so far** — move a screen
+  over as a whole. gpui clips `overflow_hidden` to a rectangle, so an island
+  whose content paints edge to edge (workspace dock, AI chat) is rounded by
+  `island_corners` (`app.rs`): a frame-colored ring over the corners plus the
+  hairline, id-less last children (no hitbox).
+- Rail (`ui/sidebar.rs`): brand glyph of the active connection, Explorer /
+  AI toggles, refresh, settings, disconnect. No status dots (nothing tracks
+  a live connection's health; saved ones load as `Disconnected`) and no
+  "new connection" button — with one connection at a time it was the same
+  as disconnect.
+- Connection URLs never show secrets (`model::mask_url_secrets`): the
+  wizard's URL field shows `SECRET_MASK` for the userinfo password and
+  credential params (`password`, `sslpassword`, `token`, `api_key`, …),
+  keeps them in `Draft::url_secrets` (masked on every change; text typed
+  next to a mask edits the secret, a mask cut by Backspace erases it) and
+  `unmask_url_secrets` puts them back on Connect. The JSON copy in
+  `connections.json` drops them (`strip_url_secrets`); the full URL is
+  keyring-only.
+- Control sizing (`ui/tokens.rs` constants): strips (toolbars, pane
   headers) are `TOOLBAR_H` (40); every control on them — buttons, icon
   buttons, dropdown triggers, toggles, inputs — is gpui-component's
   default `Size::Medium`, which is `CONTROL_H` (28 = 2 rem at the 14 px
@@ -557,6 +592,25 @@ with the generated rows (`simple_select`); any other statement gets a
   default set go into `assets/icons` + `EXTRA_ICONS`.
 - Theme (`ui/theme.rs`): use `theme::palette(cx)`; no hardcoded colors
   except `DbType::brand_color()` and grid type tokens (`kind_color`).
+  Every `Palette` color is a named token (`palette_tokens!` → `TOKENS`,
+  `Palette::token_mut`); Settings → Colors (`ui/colors.rs`) overrides any of
+  them per theme mode — `ColorOverrides` global, `settings.json`
+  `colors_dark` / `colors_light` (`#rrggbb[aa]`, only values that differ
+  from the built-in), laid over the palette by `theme::palette` and
+  `theme::apply`, so a change shows on the next frame. A new token needs a
+  `palette_tokens!` entry, a place in `colors::GROUPS` and `color.<token>`
+  labels in both languages (`groups_cover_every_token`,
+  `every_token_and_group_is_translated`).
+- Writes show up without a refresh: a non-SELECT statement in a query tab
+  or the AI chat calls `DataBridge::data_changed` — every open records
+  grid reloads its page, the tree its objects / row counts, and after DDL
+  the diagrams their relations.
+- Records grid selection: `render_tr` paints from the `sel` cell, which
+  `RecordsView::render` updates after the table already painted, so a
+  change notifies the `TableState` to repaint. Closing the detail panel
+  (ⓘ) clears the selection.
+- The dock's tab bar always draws its "…" menu (zoom / close): GPUI Kit's
+  skin has no switch for it and its internals are `pub(crate)`.
   Brand glyphs must be registered in `ui/assets.rs` (`brand/*.svg`).
 
 ### Known deferred items

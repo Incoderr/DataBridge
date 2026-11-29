@@ -1618,7 +1618,8 @@ impl Render for RecordsView {
         // panel (web parity: `onClick={() => { setSelectedRow(ix);
         // setShowDetail(true) }}`).
         let sel_now = st.selected_row();
-        if sel_now != self.last_sel {
+        let sel_changed = sel_now != self.last_sel;
+        if sel_changed {
             self.last_sel = sel_now;
             self.sel.set(sel_now);
             self.copied_cell = None;
@@ -1649,6 +1650,12 @@ impl Render for RecordsView {
         let cards = has_docs && self.doc_view;
         let filters = d.query.filters.len();
         let exporting = self.exporting;
+        // The table painted this frame's rows before the cell above
+        // changed (the click happened inside it): repaint it, or the row
+        // keeps the previous selection's look until the mouse moves.
+        if sel_changed {
+            self.state.update(cx, |_, cx| cx.notify());
+        }
 
         let toolbar = h_flex()
             .h(theme::scaled(theme::TOOLBAR_H))
@@ -1821,6 +1828,10 @@ impl Render for RecordsView {
                 if self.show_detail { Some(p.accent) } else { None },
                 cx.listener(|this, _, _, cx| {
                     this.show_detail = !this.show_detail;
+                    // Closing the row's details lets the row go too.
+                    if !this.show_detail {
+                        this.state.update(cx, |s, cx| s.clear_selection(cx));
+                    }
                     cx.notify();
                 }),
             ));
