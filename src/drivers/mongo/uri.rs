@@ -126,6 +126,10 @@ pub fn parse(url: &str) -> Result<Target, DbError> {
             "tlsallowinvalidcertificates" | "tlsallowinvalidhostnames" | "tlsinsecure" => {
                 t.tls.insecure |= on
             }
+            "tlscafile" => {
+                t.tls.enabled = true;
+                t.tls.ca_file = Some(v).filter(|s| !s.is_empty());
+            }
             "directconnection" => t.direct = on,
             // replicaSet, appName, timeouts, readPreference, …: harmless to ignore.
             _ => {}
@@ -239,6 +243,14 @@ mod tests {
         assert_eq!(t.auth_db(), "admin");
         assert!(t.tls.enabled);
         assert_eq!(t.mechanism, Some(Mechanism::Sha1));
+    }
+
+    #[test]
+    fn tls_ca_file_turns_tls_on() {
+        let t = parse("mongodb://u:p@docdb.example.com:27017/?tlsCAFile=global-bundle.pem&retryWrites=false")
+            .unwrap();
+        assert!(t.tls.enabled && !t.tls.insecure);
+        assert_eq!(t.tls.ca_file.as_deref(), Some("global-bundle.pem"));
     }
 
     #[test]

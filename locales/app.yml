@@ -487,6 +487,18 @@ connect.coming_soon:
 connect.embedded:
   en: "embedded file"
   ru: "локальный файл"
+connect.more_types:
+  en: "More"
+  ru: "Ещё"
+connect.more_types_n:
+  en: "%{n} compatible databases"
+  ru: "совместимых баз: %{n}"
+connect.fewer_types:
+  en: "Show less"
+  ru: "Свернуть"
+connect.fewer_types_hint:
+  en: "main databases only"
+  ru: "только основные"
 connect.db_type:
   en: "Database type"
   ru: "Тип базы данных"

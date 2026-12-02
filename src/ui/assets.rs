@@ -34,11 +34,29 @@ static BRAND_ICONS: &[(&str, &[u8])] = &[
         "brand/scylladb.svg",
         include_bytes!("../../assets/icons/scylladb.svg"),
     ),
+    // Wire-compatible products (DbType::brand_icon).
+    ("brand/cockroachlabs.svg", include_bytes!("../../assets/icons/cockroachlabs.svg")),
+    ("brand/timescale.svg", include_bytes!("../../assets/icons/timescale.svg")),
+    ("brand/neon.svg", include_bytes!("../../assets/icons/neon.svg")),
+    ("brand/supabase.svg", include_bytes!("../../assets/icons/supabase.svg")),
+    ("brand/tidb.svg", include_bytes!("../../assets/icons/tidb.svg")),
+    ("brand/planetscale.svg", include_bytes!("../../assets/icons/planetscale.svg")),
+    ("brand/singlestore.svg", include_bytes!("../../assets/icons/singlestore.svg")),
+    ("brand/apachedoris.svg", include_bytes!("../../assets/icons/apachedoris.svg")),
+    ("brand/oceanbase.svg", include_bytes!("../../assets/icons/oceanbase.svg")),
+    ("brand/ferretdb.svg", include_bytes!("../../assets/icons/ferretdb.svg")),
+    ("brand/amazondocumentdb.svg", include_bytes!("../../assets/icons/amazondocumentdb.svg")),
+    // Not in simple-icons: drawn in its style for DataBridge (unofficial).
+    ("brand/yugabytedb.svg", include_bytes!("../../assets/icons/yugabytedb.svg")),
+    ("brand/starrocks.svg", include_bytes!("../../assets/icons/starrocks.svg")),
+    ("brand/azurecosmosdb.svg", include_bytes!("../../assets/icons/azurecosmosdb.svg")),
 ];
 
 /// Extra Lucide glyphs missing from the bundled gpui-component icon set.
 static EXTRA_ICONS: &[(&str, &[u8])] = &[
     ("icons/cube.svg", include_bytes!("../../assets/icons/cube.svg")),
+    // The app's own mark (one-color; the colored one is assets/logo.svg).
+    ("icons/databridge.svg", include_bytes!("../../assets/icons/databridge.svg")),
     ("icons/table.svg", include_bytes!("../../assets/icons/table.svg")),
     ("icons/braces.svg", include_bytes!("../../assets/icons/braces.svg")),
     ("icons/schema.svg", include_bytes!("../../assets/icons/schema.svg")),
@@ -93,6 +111,19 @@ impl AssetSource for AppAssets {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Every database type's brand glyph is registered.
+    #[test]
+    fn every_brand_icon_loads() {
+        for t in crate::core::model::DbType::ALL {
+            assert!(
+                matches!(AppAssets.load(t.brand_icon()), Ok(Some(_))),
+                "{} ({:?})",
+                t.brand_icon(),
+                t
+            );
+        }
+    }
 
     /// Every `"icons/….svg"` the UI names must load — a glyph missing from
     /// both our assets and the kit's embedded set renders as nothing.

@@ -24,7 +24,7 @@
 
 use std::sync::Arc;
 
-use crate::core::model::{DbType, SchemaMeta, TableMeta};
+use crate::core::model::{DbType, Engine, SchemaMeta, TableMeta};
 
 /// Cap on suggestions per request — the menu is a picker, not a browser.
 pub const MAX_ITEMS: usize = 100;
@@ -401,14 +401,16 @@ pub fn quote_ident(name: &str, dialect: DbType) -> String {
     let plain = !name.is_empty()
         && !name.as_bytes()[0].is_ascii_digit()
         && name.chars().all(|c| match dialect {
-            DbType::PostgreSql => c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_',
+            _ if dialect.engine() == Engine::Postgres => {
+                c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_'
+            }
             _ => c.is_ascii_alphanumeric() || c == '_',
         });
     if plain {
         return name.to_string();
     }
-    match dialect {
-        DbType::MySql | DbType::MariaDb => format!("`{}`", name.replace('`', "``")),
+    match dialect.engine() {
+        Engine::MySql => format!("`{}`", name.replace('`', "``")),
         _ => format!("\"{}\"", name.replace('"', "\"\"")),
     }
 }

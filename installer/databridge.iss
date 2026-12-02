@@ -47,6 +47,8 @@ DisableDirPage=auto
 DisableReadyPage=yes
 UninstallDisplayName={#AppName}
 UninstallDisplayIcon={app}\{#AppExe}
+; The same icon build.rs embeds into the exe.
+SetupIconFile=..\assets\app.ico
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 OutputDir=..\dist

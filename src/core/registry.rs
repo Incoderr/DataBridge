@@ -5,7 +5,7 @@ use std::sync::{Arc, OnceLock};
 
 use crate::core::error::DbError;
 use crate::core::mock::MockSession;
-use crate::core::model::{DbConnection, DbType};
+use crate::core::model::{DbConnection, DbType, Engine};
 use crate::core::session::{DbSession, SessionHandle};
 
 /// Process-wide demo mode (`--mock`): every connection — seeded or newly
@@ -29,14 +29,12 @@ pub fn is_supported(t: DbType) -> bool {
     if is_mock() {
         return true;
     }
-    match t {
-        DbType::PostgreSql => cfg!(feature = "postgres"),
-        DbType::MySql | DbType::MariaDb => cfg!(feature = "mysql"),
-        DbType::Sqlite => cfg!(feature = "sqlite"),
-        DbType::MongoDb | DbType::ClickHouse => true,
-        DbType::Redis
-        | DbType::Cassandra
-        | DbType::ScyllaDb => false,
+    match t.engine() {
+        Engine::Postgres => cfg!(feature = "postgres"),
+        Engine::MySql => cfg!(feature = "mysql"),
+        Engine::Sqlite => cfg!(feature = "sqlite"),
+        Engine::Mongo | Engine::ClickHouse => true,
+        Engine::Redis | Engine::Cassandra => false,
     }
 }
 
@@ -61,24 +59,27 @@ pub fn open(conn: &DbConnection) -> Result<SessionHandle, DbError> {
 
 /// The real driver for a connection (no tunnel, no mock).
 fn driver(conn: &DbConnection) -> Result<Arc<dyn DbSession>, DbError> {
-    Ok(match conn.db_type {
+    // Wire-compatible products (CockroachDB, TiDB, FerretDB, …) share
+    // their engine's driver; it reads `conn.db_type` for their quirks.
+    Ok(match conn.db_type.engine() {
         #[cfg(feature = "postgres")]
-        DbType::PostgreSql => Arc::new(crate::drivers::postgres::PostgresSession::new(conn)),
+        Engine::Postgres => Arc::new(crate::drivers::postgres::PostgresSession::new(conn)),
         // MariaDB speaks the MySQL wire protocol (and sqlx accepts
         // `mariadb://` URLs), so the MySQL driver serves both.
         #[cfg(feature = "mysql")]
-        DbType::MySql | DbType::MariaDb => Arc::new(crate::drivers::mysql::MySqlSession::new(conn)),
+        Engine::MySql => Arc::new(crate::drivers::mysql::MySqlSession::new(conn)),
         #[cfg(feature = "sqlite")]
-        DbType::Sqlite => Arc::new(crate::drivers::sqlite::SqliteSession::new(conn)),
-        DbType::MongoDb => Arc::new(crate::drivers::mongo::MongoSession::new(conn)),
-        DbType::ClickHouse => Arc::new(crate::drivers::clickhouse::ClickHouseSession::new(conn)),
-        // No driver for this type (Stage 4 types, or a build without
-        // the feature): fail loudly. Falling back to the mock would show
-        // fake demo tables as if they were the user's database.
-        t => {
+        Engine::Sqlite => Arc::new(crate::drivers::sqlite::SqliteSession::new(conn)),
+        Engine::Mongo => Arc::new(crate::drivers::mongo::MongoSession::new(conn)),
+        Engine::ClickHouse => Arc::new(crate::drivers::clickhouse::ClickHouseSession::new(conn)),
+        // No driver for this type (Redis / Cassandra stubs, or a build
+        // without the feature): fail loudly. Falling back to the mock
+        // would show fake demo tables as if they were the user's database.
+        #[allow(unreachable_patterns)]
+        _ => {
             return Err(DbError::new(format!(
                 "{} is not supported in this build yet — run with --mock for a demo.",
-                t.label()
+                conn.db_type.label()
             )));
         }
     })

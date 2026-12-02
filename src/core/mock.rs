@@ -12,7 +12,7 @@ use async_trait::async_trait;
 
 use super::error::DbError;
 use super::model::{
-    CellChange, ColumnKind, ColumnMeta, ConnectionStatus, DbConnection, DbType, DocNode, NodeKind, Page,
+    CellChange, ColumnKind, ColumnMeta, ConnectionStatus, DbConnection, DbType, DocNode, Engine, NodeKind, Page,
     Ping, QueryPage, Relation, Row, RowQuery, SchemaMeta, TableMeta, TableRef, Value,
 };
 use super::model::is_select_like;
@@ -352,21 +352,17 @@ fn tree_for(conn: &DbConnection) -> Option<&'static ConnectionTree> {
     trees()
         .iter()
         .find(|t| t.connection_id == conn.id)
-        .or_else(|| match conn.db_type {
-            DbType::PostgreSql => trees().iter().find(|t| t.connection_id == "pg-prod"),
-            DbType::MySql => trees().iter().find(|t| t.connection_id == "mysql-analytics"),
-            DbType::Sqlite => trees().iter().find(|t| t.connection_id == "sqlite-local"),
-            // Demo documents: the Postgres demo tables, served as
-            // collections with full documents (`mock_documents`).
-            DbType::MongoDb => trees().iter().find(|t| t.connection_id == "pg-prod"),
-            DbType::Redis => trees().iter().find(|t| t.connection_id == "staging-pg"),
-            // Stage-4 placeholders borrow the closest demo tree.
-            DbType::MariaDb | DbType::ClickHouse => {
+        .or_else(|| match conn.db_type.engine() {
+            Engine::Postgres => trees().iter().find(|t| t.connection_id == "pg-prod"),
+            Engine::MySql | Engine::ClickHouse => {
                 trees().iter().find(|t| t.connection_id == "mysql-analytics")
             }
-            DbType::Cassandra | DbType::ScyllaDb => {
-                trees().iter().find(|t| t.connection_id == "unauth-mongo")
-            }
+            Engine::Sqlite => trees().iter().find(|t| t.connection_id == "sqlite-local"),
+            // Demo documents: the Postgres demo tables, served as
+            // collections with full documents (`mock_documents`).
+            Engine::Mongo => trees().iter().find(|t| t.connection_id == "pg-prod"),
+            Engine::Redis => trees().iter().find(|t| t.connection_id == "staging-pg"),
+            Engine::Cassandra => trees().iter().find(|t| t.connection_id == "unauth-mongo"),
         })
 }
 
@@ -800,7 +796,7 @@ impl DbSession for MockSession {
         } else {
             mock_query_page(&edits, &meta, &table, &query, ms, offset, limit)
         };
-        if self.conn.db_type == DbType::MongoDb {
+        if self.conn.db_type.engine() == Engine::Mongo {
             page.documents = Some(mock_documents(&meta, &page.rows));
         }
         Ok(page)

@@ -24,7 +24,7 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::{mpsc, oneshot};
 
 use crate::core::error::DbError;
-use crate::core::model::{DbType, QueryPage, SchemaMeta, first_keyword};
+use crate::core::model::{DbType, Engine, QueryPage, SchemaMeta, first_keyword};
 use crate::core::{runtime, storage};
 
 const FILE: &str = "ai.json";
@@ -506,8 +506,19 @@ pub fn system_prompt(dialect: Option<DbType>, schemas: &[SchemaMeta]) -> String 
     );
     match dialect {
         Some(t) => {
-            let _ = writeln!(s, "Database dialect: {}.", t.label());
-            if t == DbType::MongoDb {
+            if t == t.base() {
+                let _ = writeln!(s, "Database dialect: {}.", t.label());
+            } else {
+                // A wire-compatible product: its own SQL, the base's protocol.
+                let _ = writeln!(
+                    s,
+                    "Database dialect: {} (compatible with {}; use {}'s own SQL where it differs).",
+                    t.label(),
+                    t.base().label(),
+                    t.label()
+                );
+            }
+            if t.engine() == Engine::Mongo {
                 s.push_str(
                     "This is MongoDB, not SQL: write mongosh commands instead of SQL \
                      (`use <db>`, db.<collection>.find({…}).sort({…}).limit(n), aggregate([…]), \

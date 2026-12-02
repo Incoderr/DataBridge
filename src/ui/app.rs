@@ -23,7 +23,7 @@ use rust_i18n::t;
 
 use crate::core::mock;
 use crate::core::model::{
-    ConnectionStatus, DbConnection, DbType, NodeKind, SchemaMeta, SshAuth, TableMeta, TableRef,
+    ConnectionStatus, DbConnection, DbType, Engine, NodeKind, SchemaMeta, SshAuth, TableMeta, TableRef,
 };
 use crate::core::registry;
 use crate::core::session::SessionHandle;
@@ -80,6 +80,8 @@ pub struct WizardState {
     pub test_ok: bool,
     pub testing: bool,
     pub chosen_existing: Option<String>,
+    /// The type grid lists every product, not just `DbType::MAIN`.
+    pub all_types: bool,
 }
 
 /// A drop confirmation: the object, whether the DROP is in flight, and
@@ -200,6 +202,7 @@ impl DataBridge {
             test_ok: false,
             testing: false,
             chosen_existing: None,
+            all_types: false,
         };
 
         // `--mock` demo mode: seeded connections served by the mock
@@ -1890,9 +1893,9 @@ fn splitter(id: &'static str, active: bool, p: &theme::Palette) -> gpui::Statefu
 /// The starter query of a table. Names come from introspection and are
 /// always quoted (keywords, mixed case), per dialect.
 fn select_template(t: DbType, schema: &str, name: &str) -> String {
-    let quote = |s: &str| match t {
-        DbType::MySql | DbType::MariaDb => format!("`{}`", s.replace('`', "``")),
-        DbType::ClickHouse => format!("`{}`", s.replace('\\', "\\\\").replace('`', "\\`")),
+    let quote = |s: &str| match t.engine() {
+        Engine::MySql => format!("`{}`", s.replace('`', "``")),
+        Engine::ClickHouse => format!("`{}`", s.replace('\\', "\\\\").replace('`', "\\`")),
         _ => format!("\"{}\"", s.replace('"', "\"\"")),
     };
     format!("SELECT *\nFROM {}.{}\nLIMIT 100;", quote(schema), quote(name))
@@ -1902,27 +1905,39 @@ fn select_template(t: DbType, schema: &str, name: &str) -> String {
 /// without SQL DDL. The schema name comes from introspection and is quoted
 /// per dialect; the user edits the text before running it.
 fn create_table_template(t: DbType, schema: &str) -> Option<String> {
-    let sql = match t {
-        DbType::Sqlite => "CREATE TABLE new_table (\n    \
+    let sql = match t.engine() {
+        // OLAP engines on the MySQL protocol need a key model and a
+        // distribution; plain MySQL DDL fails there.
+        Engine::MySql if matches!(t, DbType::StarRocks | DbType::Doris) => format!(
+            "CREATE TABLE `{}`.new_table (\n    \
+             id BIGINT NOT NULL,\n    \
+             name VARCHAR(255) NOT NULL,\n    \
+             created_at DATETIME NOT NULL\n\
+             ) {} KEY (id)\n\
+             DISTRIBUTED BY HASH(id);",
+            schema.replace('`', "``"),
+            if t == DbType::StarRocks { "PRIMARY" } else { "UNIQUE" }
+        ),
+        Engine::Sqlite => "CREATE TABLE new_table (\n    \
              id INTEGER PRIMARY KEY AUTOINCREMENT,\n    \
              name TEXT NOT NULL,\n    \
              created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP\n);"
             .to_string(),
-        DbType::PostgreSql => format!(
+        Engine::Postgres => format!(
             "CREATE TABLE \"{}\".new_table (\n    \
              id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,\n    \
              name TEXT NOT NULL,\n    \
              created_at TIMESTAMPTZ NOT NULL DEFAULT now()\n);",
             schema.replace('"', "\"\"")
         ),
-        DbType::MySql | DbType::MariaDb => format!(
+        Engine::MySql => format!(
             "CREATE TABLE `{}`.new_table (\n    \
              id BIGINT AUTO_INCREMENT PRIMARY KEY,\n    \
              name VARCHAR(255) NOT NULL,\n    \
              created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP\n);",
             schema.replace('`', "``")
         ),
-        DbType::ClickHouse => format!(
+        Engine::ClickHouse => format!(
             "CREATE TABLE `{}`.new_table (\n    \
              id UInt64,\n    \
              name String,\n    \
@@ -1931,10 +1946,26 @@ fn create_table_template(t: DbType, schema: &str) -> Option<String> {
              ORDER BY id;",
             schema.replace('\\', "\\\\").replace('`', "\\`")
         ),
-        DbType::MongoDb
-        | DbType::Redis
-        | DbType::Cassandra
-        | DbType::ScyllaDb => return None,
+        Engine::Mongo | Engine::Redis | Engine::Cassandra => return None,
     };
     Some(sql)
+}
+
+#[cfg(test)]
+mod template_tests {
+    use super::*;
+
+    #[test]
+    fn templates_follow_the_engine() {
+        let cockroach = create_table_template(DbType::CockroachDb, "public").unwrap();
+        assert!(cockroach.starts_with("CREATE TABLE \"public\".new_table"));
+        let tidb = create_table_template(DbType::TiDb, "shop").unwrap();
+        assert!(tidb.contains("AUTO_INCREMENT"));
+        let starrocks = create_table_template(DbType::StarRocks, "olap").unwrap();
+        assert!(starrocks.contains("PRIMARY KEY (id)") && starrocks.contains("DISTRIBUTED BY"));
+        let doris = create_table_template(DbType::Doris, "olap").unwrap();
+        assert!(doris.contains("UNIQUE KEY (id)"));
+        assert!(create_table_template(DbType::FerretDb, "db").is_none());
+        assert_eq!(select_template(DbType::SingleStore, "a", "b"), "SELECT *\nFROM `a`.`b`\nLIMIT 100;");
+    }
 }

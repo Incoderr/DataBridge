@@ -3,6 +3,13 @@
 //! MySQL "schemas" are databases. Introspection runs in batches per
 //! schema; row counts are not fetched at introspection time (the grid
 //! computes the real total on the first page load).
+//!
+//! Also serves the MySQL-protocol products (`Engine::MySql`: MariaDB,
+//! TiDB, PlanetScale, SingleStore, StarRocks, Doris, OceanBase). Their
+//! quirks hang off `flavor`: extra system databases to hide, catalogs
+//! without `table_constraints` / `routines` (an empty result instead of a
+//! failed tree — no PK means the grid inserts only), and a
+//! `CONNECTION_ID()` that may come back signed.
 
 use std::collections::{BTreeMap, HashSet};
 use std::str::FromStr;
@@ -17,7 +24,7 @@ use tokio::sync::OnceCell;
 use crate::core::error::DbError;
 use crate::core::model::{is_select_like, total_without_count};
 use crate::core::model::{
-    CellChange, ColumnKind, ColumnMeta, ConnectionStatus, DbConnection, NodeKind, Page, Ping,
+    CellChange, ColumnKind, ColumnMeta, ConnectionStatus, DbConnection, DbType, NodeKind, Page, Ping,
     QueryPage, Relation, RowQuery, SchemaMeta, SqlDialect, TableMeta, TableRef,
 };
 use crate::core::session::{CancelToken, DbSession, cancellable};
@@ -28,6 +35,8 @@ pub struct MySqlSession {
     /// When set, parsed natively by sqlx (preserving query options).
     url: Option<String>,
     pool: OnceCell<MySqlPool>,
+    /// Which MySQL-protocol product this is (see the module docs).
+    flavor: DbType,
 }
 
 impl MySqlSession {
@@ -44,6 +53,7 @@ impl MySqlSession {
             opts,
             url: conn.url.clone(),
             pool: OnceCell::new(),
+            flavor: conn.db_type,
         }
     }
 
@@ -65,6 +75,30 @@ impl MySqlSession {
             })
             .await
     }
+}
+
+/// System databases hidden from the tree (compared lower-cased: TiDB
+/// reports `INFORMATION_SCHEMA` under a binary collation).
+fn system_schemas(flavor: DbType) -> &'static [&'static str] {
+    const MYSQL: &[&str] = &["information_schema", "mysql", "performance_schema", "sys"];
+    match flavor {
+        DbType::TiDb => &["information_schema", "mysql", "performance_schema", "sys", "metrics_schema"],
+        DbType::SingleStore => &["information_schema", "mysql", "performance_schema", "sys", "memsql", "cluster"],
+        DbType::StarRocks => &["information_schema", "mysql", "performance_schema", "sys", "_statistics_"],
+        DbType::Doris => &["information_schema", "mysql", "performance_schema", "sys", "__internal_schema"],
+        DbType::OceanBase => &[
+            "information_schema", "mysql", "performance_schema", "sys", "oceanbase", "lbacsys",
+            "oraauditor", "__public", "__recyclebin",
+        ],
+        _ => MYSQL,
+    }
+}
+
+/// Whether the catalog is MySQL's own (MySQL / MariaDB): elsewhere a
+/// missing `table_constraints` / `routines` view leaves the keys or
+/// functions empty instead of failing the whole tree.
+fn full_catalog(flavor: DbType) -> bool {
+    matches!(flavor, DbType::MySql | DbType::MariaDb)
 }
 
 /// `` `schema`.`table` `` with embedded backticks doubled. Both parts come
@@ -113,18 +147,21 @@ impl DbSession for MySqlSession {
     async fn list_schemas(&self) -> Result<Vec<SchemaMeta>, DbError> {
         let pool = self.pool().await?.clone();
         let names: Vec<String> = sqlx::query_scalar(
-            "SELECT schema_name FROM information_schema.schemata \
-             WHERE schema_name NOT IN ('information_schema', 'mysql', 'performance_schema', 'sys') \
-             ORDER BY schema_name",
+            "SELECT schema_name FROM information_schema.schemata ORDER BY schema_name",
         )
         .fetch_all(&pool)
         .await
         .map_err(|e| DbError::with_source("failed to list MySQL databases", e))?;
+        let hidden = system_schemas(self.flavor);
+        let names = names
+            .into_iter()
+            .filter(|n| !hidden.contains(&n.to_ascii_lowercase().as_str()));
         // Databases introspect concurrently (bounded by the pool size).
         let mut set = tokio::task::JoinSet::new();
-        for (ix, name) in names.into_iter().enumerate() {
+        let flavor = self.flavor;
+        for (ix, name) in names.enumerate() {
             let pool = pool.clone();
-            set.spawn(async move { (ix, schema_meta(&pool, name).await) });
+            set.spawn(async move { (ix, schema_meta(&pool, name, flavor).await) });
         }
         let mut out = Vec::new();
         while let Some(done) = set.join_next().await {
@@ -249,16 +286,22 @@ impl DbSession for MySqlSession {
             .map_err(|e| DbError::with_source("failed to connect to MySQL", e))?;
         // The connection id lets Stop end the statement server-side
         // (`KILL QUERY` from another pool connection; the connection
-        // itself survives).
-        let id: u64 = sqlx::query_scalar("SELECT CONNECTION_ID()")
+        // itself survives). Unsigned on MySQL, signed on some products;
+        // without an id Stop just drops the call.
+        let id = sqlx::query("SELECT CONNECTION_ID()")
             .fetch_one(&mut *conn)
             .await
-            .map_err(super::util::query_error)?;
-        let kill = async move {
+            .ok()
+            .and_then(|row| {
+                row.try_get::<u64, _>(0)
+                    .or_else(|_| row.try_get::<i64, _>(0).map(|v| v as u64))
+                    .ok()
+            });
+        let kill = id.map(|id| async move {
             // `id` is the server's own integer — never user input.
             let _ = sqlx::raw_sql(&format!("KILL QUERY {id}")).execute(pool).await;
-        };
-        cancellable(run_statement(&mut conn, sql, limit), cancel, Some(kill)).await
+        });
+        cancellable(run_statement(&mut conn, sql, limit), cancel, kill).await
     }
 
     async fn update_row(
@@ -356,13 +399,13 @@ impl DbSession for MySqlSession {
 }
 
 /// Introspect one database: tables/views with batched columns and keys.
-async fn schema_meta(pool: &MySqlPool, schema: String) -> Result<SchemaMeta, DbError> {
+async fn schema_meta(pool: &MySqlPool, schema: String, flavor: DbType) -> Result<SchemaMeta, DbError> {
     // The four catalog queries run in parallel (pool connections) — one
     // round trip of latency per database instead of four.
     let rels = async {
         sqlx::query_as::<_, (String, String)>(
             "SELECT table_name, table_type FROM information_schema.tables \
-             WHERE table_schema = ? AND table_type IN ('BASE TABLE', 'VIEW') \
+             WHERE table_schema = ? AND table_type IN ('BASE TABLE', 'VIEW', 'MATERIALIZED VIEW') \
              ORDER BY table_name",
         )
         .bind(&schema)
@@ -373,7 +416,7 @@ async fn schema_meta(pool: &MySqlPool, schema: String) -> Result<SchemaMeta, DbE
 
     #[allow(clippy::type_complexity)]
     let cols = async {
-        sqlx::query_as::<_, (String, String, String, String, String, Option<String>, String)>(
+        sqlx::query_as::<_, (String, String, String, String, String, Option<String>, Option<String>)>(
             "SELECT table_name, column_name, column_type, data_type, is_nullable, \
                     column_default, extra \
              FROM information_schema.columns \
@@ -416,13 +459,27 @@ async fn schema_meta(pool: &MySqlPool, schema: String) -> Result<SchemaMeta, DbE
         .map_err(|e| DbError::with_source(format!("failed to list functions of {schema}"), e))
     };
 
+    // Products with a partial catalog: missing keys / routines are empty.
+    let pks = async {
+        match pks.await {
+            Err(_) if !full_catalog(flavor) => Ok(Vec::new()),
+            r => r,
+        }
+    };
+    let funcs = async {
+        match funcs.await {
+            Err(_) if !full_catalog(flavor) => Ok(Vec::new()),
+            r => r,
+        }
+    };
     let (rels, cols, pks, funcs) = tokio::try_join!(rels, cols, pks, funcs)?;
 
     let pk_set: HashSet<(String, String)> = pks.into_iter().collect();
 
     let mut by_table: BTreeMap<String, Vec<ColumnMeta>> = BTreeMap::new();
     for (t, c, column_type, data_type, nullable, default, extra) in cols {
-        let auto_increment = extra.to_ascii_lowercase().contains("auto_increment");
+        let auto_increment = extra
+            .is_some_and(|e| e.to_ascii_lowercase().contains("auto_increment"));
         by_table.entry(t).or_default().push(ColumnMeta {
             name: c,
             type_: column_type.clone(),
@@ -441,7 +498,7 @@ async fn schema_meta(pool: &MySqlPool, schema: String) -> Result<SchemaMeta, DbE
         for c in &mut columns {
             c.primary_key = pk_set.contains(&(name.clone(), c.name.clone()));
         }
-        let is_view = table_type == "VIEW";
+        let is_view = table_type != "BASE TABLE";
         let meta = Arc::new(TableMeta {
             name: name.clone(),
             schema: schema.clone(),
@@ -546,4 +603,18 @@ async fn run_statement(
         truncated,
         elapsed_ms: t0.elapsed().as_millis() as u32,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn products_hide_their_own_system_databases() {
+        assert!(system_schemas(DbType::TiDb).contains(&"metrics_schema"));
+        assert!(system_schemas(DbType::Doris).contains(&"__internal_schema"));
+        // A user database named like another product's system one stays.
+        assert!(!system_schemas(DbType::MySql).contains(&"cluster"));
+        assert!(full_catalog(DbType::MariaDb) && !full_catalog(DbType::StarRocks));
+    }
 }

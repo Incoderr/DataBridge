@@ -583,7 +583,7 @@ enum Outcome {
 }
 
 async fn connect_host(t: &Target, host: &str, port: u16) -> Result<(Conn, Document), DbError> {
-    let mut conn = Conn::connect(host, port, t.tls).await?;
+    let mut conn = Conn::connect(host, port, &t.tls).await?;
     let mechs = t.user.as_ref().map(|u| format!("{}.{u}", t.auth_db()));
     let mut hello = doc! {
         "hello": 1,
@@ -617,16 +617,26 @@ async fn connect_host(t: &Target, host: &str, port: u16) -> Result<(Conn, Docume
 
 async fn authenticate(conn: &mut Conn, t: &Target, hello: &Document) -> Result<(), DbError> {
     let Some(user) = &t.user else { return Ok(()) };
-    let mech = t.mechanism.unwrap_or_else(|| {
-        let offered = hello.get_array("saslSupportedMechs").cloned().unwrap_or_default();
-        let has = |m: &str| offered.iter().any(|x| x.as_str() == Some(m));
-        if !has("SCRAM-SHA-256") && has("SCRAM-SHA-1") {
-            Mechanism::Sha1
-        } else {
-            Mechanism::Sha256
-        }
-    });
-    scram::authenticate(conn, t.auth_db(), user, &t.password, mech).await
+    if let Some(mech) = t.mechanism {
+        return scram::authenticate(conn, t.auth_db(), user, &t.password, mech).await;
+    }
+    let offered = hello.get_array("saslSupportedMechs").cloned().unwrap_or_default();
+    let has = |m: &str| offered.iter().any(|x| x.as_str() == Some(m));
+    if has("SCRAM-SHA-256") {
+        return scram::authenticate(conn, t.auth_db(), user, &t.password, Mechanism::Sha256).await;
+    }
+    if has("SCRAM-SHA-1") {
+        return scram::authenticate(conn, t.auth_db(), user, &t.password, Mechanism::Sha1).await;
+    }
+    // Nothing offered (Amazon DocumentDB, Azure Cosmos DB, FerretDB
+    // builds that ignore saslSupportedMechs): SHA-256, then SHA-1 — a
+    // refused saslStart leaves the connection usable.
+    match scram::authenticate(conn, t.auth_db(), user, &t.password, Mechanism::Sha256).await {
+        Ok(()) => Ok(()),
+        Err(first) => scram::authenticate(conn, t.auth_db(), user, &t.password, Mechanism::Sha1)
+            .await
+            .map_err(|_| first),
+    }
 }
 
 fn is_primary(hello: &Document) -> bool {

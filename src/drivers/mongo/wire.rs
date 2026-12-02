@@ -29,12 +29,15 @@ trait Io: AsyncRead + AsyncWrite + Send + Unpin {}
 impl<T: AsyncRead + AsyncWrite + Send + Unpin> Io for T {}
 
 /// TLS settings from the connection string.
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Default)]
 pub struct Tls {
     pub enabled: bool,
     /// `tlsAllowInvalidCertificates` / `tlsInsecure`: skip certificate and
     /// hostname verification (self-signed dev servers).
     pub insecure: bool,
+    /// `tlsCAFile`: extra trusted CAs from a PEM file (Amazon DocumentDB's
+    /// `global-bundle.pem` is in neither webpki-roots nor the OS store).
+    pub ca_file: Option<String>,
 }
 
 pub struct Conn {
@@ -43,7 +46,7 @@ pub struct Conn {
 }
 
 impl Conn {
-    pub async fn connect(host: &str, port: u16, tls: Tls) -> Result<Self, DbError> {
+    pub async fn connect(host: &str, port: u16, tls: &Tls) -> Result<Self, DbError> {
         let addr = format!("{}:{port}", host.trim_start_matches('[').trim_end_matches(']'));
         let tcp = tokio::time::timeout(CONNECT_TIMEOUT, TcpStream::connect(&addr))
             .await
@@ -57,7 +60,7 @@ impl Conn {
             .map_err(|e| DbError::with_source(format!("invalid TLS server name {host}"), e))?;
             let stream = tokio::time::timeout(
                 CONNECT_TIMEOUT,
-                TlsConnector::from(tls_config(tls.insecure)?).connect(name, tcp),
+                TlsConnector::from(tls_config(tls)?).connect(name, tcp),
             )
             .await
             .map_err(|_| DbError::new(format!("TLS handshake with {host}:{port} timed out")))?
@@ -162,12 +165,12 @@ pub fn check_ok(reply: Document) -> Result<Document, DbError> {
     })
 }
 
-fn tls_config(insecure: bool) -> Result<Arc<ClientConfig>, DbError> {
+fn tls_config(tls: &Tls) -> Result<Arc<ClientConfig>, DbError> {
     let provider = Arc::new(rustls::crypto::ring::default_provider());
     let builder = ClientConfig::builder_with_provider(provider.clone())
         .with_safe_default_protocol_versions()
         .map_err(|e| DbError::with_source("TLS setup failed", e))?;
-    let config = if insecure {
+    let config = if tls.insecure {
         builder
             .dangerous()
             .with_custom_certificate_verifier(Arc::new(AcceptAny(provider)))
@@ -180,9 +183,32 @@ fn tls_config(insecure: bool) -> Result<Arc<ClientConfig>, DbError> {
         for cert in rustls_native_certs::load_native_certs().certs {
             let _ = roots.add(cert);
         }
+        if let Some(path) = &tls.ca_file {
+            for cert in ca_file_certs(path)? {
+                roots
+                    .add(cert)
+                    .map_err(|e| DbError::with_source(format!("bad CA certificate in {path}"), e))?;
+            }
+        }
         builder.with_root_certificates(roots).with_no_client_auth()
     };
     Ok(Arc::new(config))
+}
+
+/// The certificates of a `tlsCAFile` PEM bundle (`~` = home directory).
+fn ca_file_certs(path: &str) -> Result<Vec<CertificateDer<'static>>, DbError> {
+    use rustls::pki_types::pem::PemObject;
+    let full = match path.strip_prefix("~/").or_else(|| path.strip_prefix("~\\")) {
+        Some(rest) => std::env::home_dir().map(|h| h.join(rest)).unwrap_or_else(|| path.into()),
+        None => std::path::PathBuf::from(path),
+    };
+    let certs = CertificateDer::pem_file_iter(&full)
+        .and_then(|it| it.collect::<Result<Vec<_>, _>>())
+        .map_err(|e| DbError::new(format!("cannot read tlsCAFile {}: {e}", full.display())))?;
+    if certs.is_empty() {
+        return Err(DbError::new(format!("tlsCAFile {} holds no certificates", full.display())));
+    }
+    Ok(certs)
 }
 
 /// `tlsAllowInvalidCertificates`: accept any certificate, but still check

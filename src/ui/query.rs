@@ -344,7 +344,7 @@ impl QueryView {
 
     /// The editor's line-comment prefix: mongosh is JavaScript.
     fn comment_prefix(&self) -> &'static str {
-        if self.conn.db_type == crate::core::model::DbType::MongoDb { "//" } else { "--" }
+        if self.conn.db_type.engine() == crate::core::model::Engine::Mongo { "//" } else { "--" }
     }
 
     /// Run the selection, else the statement under the cursor

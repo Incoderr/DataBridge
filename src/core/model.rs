@@ -27,15 +27,123 @@ pub enum DbType {
     Sqlite,
     MongoDb,
     Redis,
-    /// Stage-4 placeholders: listed on the wizard's Choose screen and
-    /// served by the deterministic mock until their drivers land.
     MariaDb,
     ClickHouse,
     Cassandra,
     ScyllaDb,
+    // PostgreSQL wire protocol: served by the Postgres driver.
+    CockroachDb,
+    YugabyteDb,
+    TimescaleDb,
+    Neon,
+    Supabase,
+    // MySQL wire protocol: served by the MySQL driver.
+    TiDb,
+    PlanetScale,
+    SingleStore,
+    StarRocks,
+    Doris,
+    OceanBase,
+    // MongoDB wire protocol: served by the own Mongo client.
+    FerretDb,
+    DocumentDb,
+    CosmosDb,
+}
+
+/// The wire protocol / driver family a [`DbType`] belongs to. Everything
+/// driver- or dialect-shaped (registry, quoting, templates, mock trees)
+/// matches on this; [`DbType`] itself only adds branding and the small
+/// per-product quirks the shared driver handles (`flavor`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Engine {
+    Postgres,
+    MySql,
+    Sqlite,
+    Mongo,
+    ClickHouse,
+    Redis,
+    Cassandra,
 }
 
 impl DbType {
+    /// Every type, in the wizard's order: the base engines, the
+    /// wire-compatible products grouped by engine, the stubs last.
+    pub const ALL: [DbType; 23] = [
+        DbType::PostgreSql,
+        DbType::MySql,
+        DbType::MariaDb,
+        DbType::Sqlite,
+        DbType::MongoDb,
+        DbType::ClickHouse,
+        DbType::CockroachDb,
+        DbType::YugabyteDb,
+        DbType::TimescaleDb,
+        DbType::Neon,
+        DbType::Supabase,
+        DbType::TiDb,
+        DbType::PlanetScale,
+        DbType::SingleStore,
+        DbType::StarRocks,
+        DbType::Doris,
+        DbType::OceanBase,
+        DbType::FerretDb,
+        DbType::DocumentDb,
+        DbType::CosmosDb,
+        DbType::Redis,
+        DbType::Cassandra,
+        DbType::ScyllaDb,
+    ];
+
+    /// The wizard's short list; the rest of `ALL` sits behind "More".
+    pub const MAIN: [DbType; 6] = [
+        DbType::PostgreSql,
+        DbType::MySql,
+        DbType::MariaDb,
+        DbType::Sqlite,
+        DbType::MongoDb,
+        DbType::ClickHouse,
+    ];
+
+    pub fn engine(self) -> Engine {
+        match self {
+            DbType::PostgreSql
+            | DbType::CockroachDb
+            | DbType::YugabyteDb
+            | DbType::TimescaleDb
+            | DbType::Neon
+            | DbType::Supabase => Engine::Postgres,
+            DbType::MySql
+            | DbType::MariaDb
+            | DbType::TiDb
+            | DbType::PlanetScale
+            | DbType::SingleStore
+            | DbType::StarRocks
+            | DbType::Doris
+            | DbType::OceanBase => Engine::MySql,
+            DbType::Sqlite => Engine::Sqlite,
+            DbType::MongoDb | DbType::FerretDb | DbType::DocumentDb | DbType::CosmosDb => {
+                Engine::Mongo
+            }
+            DbType::ClickHouse => Engine::ClickHouse,
+            DbType::Redis => Engine::Redis,
+            DbType::Cassandra | DbType::ScyllaDb => Engine::Cassandra,
+        }
+    }
+
+    /// The base engine's own type (`TiDb` → `MySql`): a product reuses its
+    /// glyph until it ships its own.
+    pub fn base(self) -> DbType {
+        match self.engine() {
+            Engine::Postgres => DbType::PostgreSql,
+            Engine::MySql => DbType::MySql,
+            Engine::Sqlite => DbType::Sqlite,
+            Engine::Mongo => DbType::MongoDb,
+            Engine::ClickHouse => DbType::ClickHouse,
+            Engine::Redis => DbType::Redis,
+            Engine::Cassandra => DbType::Cassandra,
+        }
+    }
+
     pub fn label(&self) -> &'static str {
         match self {
             DbType::PostgreSql => "PostgreSQL",
@@ -47,10 +155,25 @@ impl DbType {
             DbType::ClickHouse => "ClickHouse",
             DbType::Cassandra => "Cassandra",
             DbType::ScyllaDb => "ScyllaDB",
+            DbType::CockroachDb => "CockroachDB",
+            DbType::YugabyteDb => "YugabyteDB",
+            DbType::TimescaleDb => "TimescaleDB",
+            DbType::Neon => "Neon",
+            DbType::Supabase => "Supabase",
+            DbType::TiDb => "TiDB",
+            DbType::PlanetScale => "PlanetScale",
+            DbType::SingleStore => "SingleStore",
+            DbType::StarRocks => "StarRocks",
+            DbType::Doris => "Apache Doris",
+            DbType::OceanBase => "OceanBase",
+            DbType::FerretDb => "FerretDB",
+            DbType::DocumentDb => "Amazon DocumentDB",
+            DbType::CosmosDb => "Azure Cosmos DB",
         }
     }
 
-    /// simple-icons brand color, e.g. `0x4169E1`.
+    /// Brand color, e.g. `0x4169E1`: simple-icons' hex, except where it is
+    /// black / near-black and would vanish in the dark theme.
     pub fn brand_color(&self) -> u32 {
         match self {
             DbType::PostgreSql => 0x4169E1,
@@ -62,10 +185,25 @@ impl DbType {
             DbType::ClickHouse => 0xFFCC01,
             DbType::Cassandra => 0x1287B1,
             DbType::ScyllaDb => 0x6CD5E7,
+            DbType::CockroachDb => 0x6933FF,
+            DbType::YugabyteDb => 0xFF6E42,
+            DbType::TimescaleDb => 0xFDB515,
+            DbType::Neon => 0x34D59A,
+            DbType::Supabase => 0x3FCF8E,
+            DbType::TiDb => 0xDC150B,
+            DbType::PlanetScale => 0x8C8C8C,
+            DbType::SingleStore => 0xAA00FF,
+            DbType::StarRocks => 0x5B5BD6,
+            DbType::Doris => 0x444FD9,
+            DbType::OceanBase => 0x0181FD,
+            DbType::FerretDb => 0x3BA0D8,
+            DbType::DocumentDb => 0xC925D1,
+            DbType::CosmosDb => 0x0078D4,
         }
     }
 
-    /// Asset path of the brand glyph.
+    /// Asset path of the brand glyph (`ui/assets.rs`): simple-icons paths,
+    /// plus own glyphs in its style for products it lacks.
     pub fn brand_icon(&self) -> &'static str {
         match self {
             DbType::PostgreSql => "brand/postgresql.svg",
@@ -77,21 +215,85 @@ impl DbType {
             DbType::ClickHouse => "brand/clickhouse.svg",
             DbType::Cassandra => "brand/apachecassandra.svg",
             DbType::ScyllaDb => "brand/scylladb.svg",
+            DbType::CockroachDb => "brand/cockroachlabs.svg",
+            DbType::TimescaleDb => "brand/timescale.svg",
+            DbType::Neon => "brand/neon.svg",
+            DbType::Supabase => "brand/supabase.svg",
+            DbType::TiDb => "brand/tidb.svg",
+            DbType::PlanetScale => "brand/planetscale.svg",
+            DbType::SingleStore => "brand/singlestore.svg",
+            DbType::Doris => "brand/apachedoris.svg",
+            DbType::OceanBase => "brand/oceanbase.svg",
+            DbType::FerretDb => "brand/ferretdb.svg",
+            DbType::DocumentDb => "brand/amazondocumentdb.svg",
+            // Not in simple-icons: own glyphs in its style (unofficial).
+            DbType::YugabyteDb => "brand/yugabytedb.svg",
+            DbType::StarRocks => "brand/starrocks.svg",
+            DbType::CosmosDb => "brand/azurecosmosdb.svg",
         }
     }
 
     pub fn default_port(&self) -> u16 {
         match self {
-            DbType::PostgreSql => 5432,
-            DbType::MySql => 3306,
             DbType::Sqlite => 0,
-            DbType::MongoDb => 27017,
-            DbType::Redis => 6379,
-            DbType::MariaDb => 3306,
             // The HTTP interface (drivers/clickhouse.rs); TLS is 8443.
             DbType::ClickHouse => 8123,
-            DbType::Cassandra => 9042,
-            DbType::ScyllaDb => 9042,
+            DbType::Redis => 6379,
+            DbType::Cassandra | DbType::ScyllaDb => 9042,
+            DbType::CockroachDb => 26257,
+            DbType::YugabyteDb => 5433,
+            DbType::TiDb => 4000,
+            // The MySQL-protocol port of the frontend (FE) nodes.
+            DbType::StarRocks | DbType::Doris => 9030,
+            DbType::OceanBase => 2881,
+            DbType::CosmosDb => 10255,
+            t => match t.engine() {
+                Engine::Postgres => 5432,
+                Engine::MySql => 3306,
+                _ => 27017,
+            },
+        }
+    }
+
+    /// Example connection URL (the wizard's URL placeholder).
+    pub fn url_example(&self) -> &'static str {
+        match self {
+            DbType::PostgreSql => "postgres://user:password@localhost:5432/database",
+            DbType::MySql => "mysql://user:password@localhost:3306/database",
+            DbType::Sqlite => "sqlite:///path/to/file.db",
+            DbType::MongoDb => "mongodb+srv://user:password@cluster0.xxxxx.mongodb.net/database",
+            DbType::Redis => "redis://localhost:6379",
+            DbType::MariaDb => "mariadb://user:password@localhost:3306/database",
+            DbType::ClickHouse => "clickhouse://user:password@localhost:8123/database",
+            DbType::Cassandra => "cassandra://user:password@localhost:9042/keyspace",
+            DbType::ScyllaDb => "scylla://user:password@localhost:9042/keyspace",
+            DbType::CockroachDb => {
+                "postgresql://user:password@localhost:26257/defaultdb?sslmode=verify-full"
+            }
+            DbType::YugabyteDb => "postgres://yugabyte:password@localhost:5433/yugabyte",
+            DbType::TimescaleDb => {
+                "postgres://tsdbadmin:password@xxxx.tsdb.cloud.timescale.com:5432/tsdb?sslmode=require"
+            }
+            DbType::Neon => {
+                "postgresql://user:password@ep-xxxx.eu-central-1.aws.neon.tech/neondb?sslmode=require"
+            }
+            DbType::Supabase => {
+                "postgresql://postgres.xxxx:password@aws-0-eu-central-1.pooler.supabase.com:5432/postgres"
+            }
+            DbType::TiDb => "mysql://user:password@localhost:4000/database",
+            DbType::PlanetScale => {
+                "mysql://user:password@aws.connect.psdb.cloud/database?ssl-mode=required"
+            }
+            DbType::SingleStore => "mysql://user:password@localhost:3306/database",
+            DbType::StarRocks | DbType::Doris => "mysql://root@localhost:9030/database",
+            DbType::OceanBase => "mysql://root%40tenant:password@localhost:2881/database",
+            DbType::FerretDb => "mongodb://user:password@localhost:27017/database",
+            DbType::DocumentDb => {
+                "mongodb://user:password@docdb-xxxx.cluster-xxxx.us-east-1.docdb.amazonaws.com:27017/?tls=true&tlsCAFile=global-bundle.pem"
+            }
+            DbType::CosmosDb => {
+                "mongodb://account:key@account.mongo.cosmos.azure.com:10255/?ssl=true&replicaSet=globaldb"
+            }
         }
     }
 }
@@ -1349,6 +1551,26 @@ mod url_secret_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `ALL` lists every variant once, each maps to an engine whose base
+    /// type is itself, and the wizard data (port, URL example) is set.
+    #[test]
+    fn every_db_type_is_listed_once_with_its_engine() {
+        let all = DbType::ALL;
+        for (i, t) in all.iter().enumerate() {
+            assert!(!all[i + 1..].contains(t), "{t:?} listed twice");
+            assert_eq!(t.base().engine(), t.engine(), "{t:?}");
+            assert_eq!(t.base().base(), t.base(), "{t:?}");
+            assert!(t.url_example().contains("://"), "{t:?}");
+            assert!(t.brand_icon().starts_with("brand/"), "{t:?}");
+        }
+        assert_eq!(DbType::CockroachDb.engine(), Engine::Postgres);
+        assert_eq!(DbType::TiDb.base(), DbType::MySql);
+        assert_eq!(DbType::DocumentDb.engine(), Engine::Mongo);
+        assert_eq!(DbType::CockroachDb.default_port(), 26257);
+        assert_eq!(DbType::Neon.default_port(), 5432);
+        assert_eq!(DbType::FerretDb.default_port(), 27017);
+    }
 
     #[test]
     fn statements_split_outside_quotes_and_comments() {

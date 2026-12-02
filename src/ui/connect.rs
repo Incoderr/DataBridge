@@ -45,6 +45,12 @@ impl DataBridge {
                             .items_center()
                             .gap_2()
                             .child(
+                                svg()
+                                    .path("icons/databridge.svg")
+                                    .size(theme::scaled(40.))
+                                    .text_color(p.muted_fg),
+                            )
+                            .child(
                                 div()
                                     .text_size(theme::scaled(theme::TEXT_XS))
                                     .text_color(p.muted_fg)
@@ -108,7 +114,7 @@ impl DataBridge {
                     .text_size(theme::scaled(theme::TEXT_XL))
                     .child(
                         svg()
-                            .path("icons/cube.svg")
+                            .path("icons/databridge.svg")
                             .size_4()
                             .flex_none()
                             .text_color(p.primary),
@@ -133,62 +139,118 @@ impl DataBridge {
 
     fn wizard_choose(&mut self, cx: &mut Context<Self>) -> Div {
         let p = theme::palette(cx);
-        // Every known type; ones without a driver in this build are shown
+        // The main engines first; every other product (wire-compatible ones
+        // and stubs) sits behind a trailing "More" card that expands the
+        // grid in place. Types without a driver in this build are shown
         // dimmed and inert (they connect only in `--mock`).
-        let types = [
-            DbType::PostgreSql,
-            DbType::MySql,
-            DbType::MariaDb,
-            DbType::Sqlite,
-            DbType::MongoDb,
-            DbType::Redis,
-            DbType::ClickHouse,
-            DbType::Cassandra,
-            DbType::ScyllaDb,
-        ];
-        const PER_ROW: usize = 5;
-        let card = |i: usize, t: DbType, cx: &mut Context<Self>| {
-            let supported = registry::is_supported(t);
-            div()
+        let all_types = self.wizard.all_types;
+        let types: &[DbType] = if all_types { &DbType::ALL } else { &DbType::MAIN };
+        let hidden = DbType::ALL.len() - DbType::MAIN.len();
+        // Compact cards (glyph beside name + port) in a scrolling grid.
+        const PER_ROW: usize = 4;
+        let toggle = |i: usize, cx: &mut Context<Self>| {
+            let (title, hint) = if all_types {
+                (tr!("connect.fewer_types").to_string(), tr!("connect.fewer_types_hint").to_string())
+            } else {
+                (tr!("connect.more_types").to_string(), tr!("connect.more_types_n", n = hidden).to_string())
+            };
+            h_flex()
                 .id(("type", i))
                 .flex_1()
                 .min_w_0()
-                .flex()
-                .flex_col()
-                .items_start()
-                .gap(px(6.))
-                .p_3()
+                .items_center()
+                .gap_2()
+                .px_2()
+                .py(px(6.))
+                .border_1()
+                .border_color(p.border)
+                .border_dashed()
+                .rounded(px(8.))
+                .cursor_pointer()
+                .hover(move |s| s.border_color(p.primary.opacity(0.7)).bg(p.accent))
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.wizard.all_types = !this.wizard.all_types;
+                    cx.notify();
+                }))
+                .child(
+                    div()
+                        .size(theme::scaled(22.))
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .text_size(theme::scaled(theme::TEXT_XL))
+                        .text_color(p.muted_fg)
+                        .child(if all_types { "−" } else { "…" }),
+                )
+                .child(
+                    v_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .child(
+                            div()
+                                .w_full()
+                                .truncate()
+                                .text_size(theme::scaled(theme::TEXT_MD))
+                                .text_color(p.foreground)
+                                .child(title),
+                        )
+                        .child(
+                            div()
+                                .w_full()
+                                .truncate()
+                                .text_size(theme::scaled(theme::TEXT_XS))
+                                .text_color(p.muted_fg)
+                                .child(hint),
+                        ),
+                )
+        };
+        let card = |i: usize, t: DbType, cx: &mut Context<Self>| {
+            let supported = registry::is_supported(t);
+            h_flex()
+                .id(("type", i))
+                .flex_1()
+                .min_w_0()
+                .items_center()
+                .gap_2()
+                .px_2()
+                .py(px(6.))
                 .border_1()
                 .border_color(p.border)
                 .rounded(px(8.))
                 .child(
                     svg()
                         .path(t.brand_icon())
-                        .size(theme::scaled(26.))
+                        .size(theme::scaled(22.))
                         .flex_none()
                         .text_color(rgb(t.brand_color())),
                 )
                 .child(
-                    div()
-                        .w_full()
-                        .truncate()
-                        .text_size(theme::scaled(theme::TEXT_LG))
-                        .text_color(p.foreground)
-                        .child(t.label()),
-                )
-                .child(
-                    div()
-                        .w_full()
-                        .truncate()
-                        .text_size(theme::scaled(theme::TEXT_SM))
-                        .text_color(p.muted_fg)
-                        .child(if !supported {
-                            tr!("connect.coming_soon").to_string()
-                        } else if t.default_port() > 0 {
-                            tr!("connect.port_n", n = t.default_port()).to_string()
-                        } else {
-                            tr!("connect.embedded").to_string()
-                        }),
+                    v_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .child(
+                            div()
+                                .w_full()
+                                .truncate()
+                                .text_size(theme::scaled(theme::TEXT_MD))
+                                .text_color(p.foreground)
+                                .child(t.label()),
+                        )
+                        .child(
+                            div()
+                                .w_full()
+                                .truncate()
+                                .text_size(theme::scaled(theme::TEXT_XS))
+                                .text_color(p.muted_fg)
+                                .child(if !supported {
+                                    tr!("connect.coming_soon").to_string()
+                                } else if t.default_port() > 0 {
+                                    tr!("connect.port_n", n = t.default_port()).to_string()
+                                } else {
+                                    tr!("connect.embedded").to_string()
+                                }),
+                        ),
                 )
                 .when(!supported, |this| this.opacity(0.4).cursor_not_allowed())
                 .when(supported, |this| {
@@ -199,13 +261,19 @@ impl DataBridge {
                         }))
                 })
         };
-        let rows: Vec<Div> = types
+        // `None` is the More / Show less card, always last.
+        let cells: Vec<Option<DbType>> = types.iter().copied().map(Some).chain([None]).collect();
+        let rows: Vec<Div> = cells
             .chunks(PER_ROW)
             .enumerate()
             .map(|(r, chunk)| {
                 let mut row = h_flex().gap_2();
                 for (j, t) in chunk.iter().enumerate() {
-                    row = row.child(card(r * PER_ROW + j, *t, cx));
+                    let i = r * PER_ROW + j;
+                    row = match t {
+                        Some(t) => row.child(card(i, *t, cx)),
+                        None => row.child(toggle(i, cx)),
+                    };
                 }
                 // Pad the last row so its cards keep the same width.
                 for _ in chunk.len()..PER_ROW {
@@ -230,7 +298,14 @@ impl DataBridge {
                             .text_color(p.muted_fg)
                             .child(tr!("connect.db_type")),
                     )
-                    .children(rows)
+                    .child(
+                        v_flex()
+                            .id("type-grid")
+                            .gap_2()
+                            .max_h(theme::scaled(236.))
+                            .overflow_y_scroll()
+                            .children(rows),
+                    )
                     // Standing hint that drag & drop works, too.
                     .child(
                         h_flex()
@@ -1287,17 +1362,7 @@ impl Draft {
         let user = if t == DbType::Sqlite { "" } else { "my_user" };
         let name = mk("", window, cx);
         let url = mk("", window, cx);
-        let url_placeholder = match t {
-            DbType::PostgreSql => "postgres://user:password@localhost:5432/database",
-            DbType::MySql => "mysql://user:password@localhost:3306/database",
-            DbType::Sqlite => "sqlite:///path/to/file.db",
-            DbType::MongoDb => "mongodb+srv://user:password@cluster0.xxxxx.mongodb.net/database",
-            DbType::Redis => "redis://localhost:6379",
-            DbType::MariaDb => "mariadb://user:password@localhost:3306/database",
-            DbType::ClickHouse => "clickhouse://user:password@localhost:8123/database",
-            DbType::Cassandra => "cassandra://user:password@localhost:9042/keyspace",
-            DbType::ScyllaDb => "scylla://user:password@localhost:9042/keyspace",
-        };
+        let url_placeholder = t.url_example();
         url.update(cx, |s, cx| s.set_placeholder(url_placeholder, window, cx));
         // A typed or pasted password leaves the field as soon as the URL
         // shows it (`user:pass@`, `?password=`): it is kept in

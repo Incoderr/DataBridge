@@ -4,6 +4,13 @@
 //! keys, routines) instead of per table, and row counts are deliberately
 //! not fetched (`COUNT(*)` on a production table can be prohibitive; the
 //! grid computes the real total on the first page load).
+//!
+//! Also serves the PostgreSQL-protocol products (`Engine::Postgres`:
+//! CockroachDB, YugabyteDB, TimescaleDB, Neon, Supabase). Their quirks
+//! hang off `flavor`: CockroachDB hides its `rowid` column from `SELECT *`
+//! (`is_hidden`) and cancels by session (`CANCEL QUERIES`, no
+//! `pg_cancel_backend`); TimescaleDB hypertables keep `reltuples` at 0 on
+//! the parent, so their estimate is `approximate_row_count`.
 
 use std::collections::{BTreeMap, HashSet};
 use std::str::FromStr;
@@ -18,7 +25,7 @@ use tokio::sync::OnceCell;
 use crate::core::error::DbError;
 use crate::core::model::{is_select_like, total_without_count};
 use crate::core::model::{
-    CellChange, ColumnKind, ColumnMeta, ConnectionStatus, DbConnection, NodeKind, Page, Ping,
+    CellChange, ColumnKind, ColumnMeta, ConnectionStatus, DbConnection, DbType, NodeKind, Page, Ping,
     QueryPage, Relation, RowQuery, SchemaMeta, SqlDialect, TableMeta, TableRef,
 };
 use crate::core::session::{CancelToken, DbSession, cancellable};
@@ -29,6 +36,8 @@ pub struct PostgresSession {
     /// When set, parsed natively by sqlx (preserving query options).
     url: Option<String>,
     pool: OnceCell<PgPool>,
+    /// Which PostgreSQL-protocol product this is (see the module docs).
+    flavor: DbType,
 }
 
 impl PostgresSession {
@@ -45,6 +54,7 @@ impl PostgresSession {
             opts,
             url: conn.url.clone(),
             pool: OnceCell::new(),
+            flavor: conn.db_type,
         }
     }
 
@@ -130,9 +140,12 @@ impl DbSession for PostgresSession {
         let pool = self.pool().await?.clone();
         let names: Vec<String> = sqlx::query_scalar(
             "SELECT nspname FROM pg_namespace \
-             WHERE nspname NOT IN ('pg_catalog', 'information_schema') \
+             WHERE nspname NOT IN ('pg_catalog', 'information_schema', \
+                                   'crdb_internal', 'pg_extension') \
                AND nspname NOT LIKE 'pg\\_temp%' \
                AND nspname NOT LIKE 'pg\\_toast%' \
+               AND nspname NOT LIKE '\\_timescaledb\\_%' \
+               AND nspname NOT LIKE 'timescaledb\\_%' \
              ORDER BY nspname",
         )
         .fetch_all(&pool)
@@ -140,9 +153,10 @@ impl DbSession for PostgresSession {
         .map_err(|e| DbError::with_source("failed to list PostgreSQL schemas", e))?;
         // Schemas introspect concurrently (bounded by the pool size).
         let mut set = tokio::task::JoinSet::new();
+        let flavor = self.flavor;
         for (ix, name) in names.into_iter().enumerate() {
             let pool = pool.clone();
-            set.spawn(async move { (ix, schema_meta(&pool, name).await) });
+            set.spawn(async move { (ix, schema_meta(&pool, name, flavor).await) });
         }
         let mut out = Vec::new();
         while let Some(done) = set.join_next().await {
@@ -213,6 +227,22 @@ impl DbSession for PostgresSession {
             if filtered {
                 return Ok(None);
             }
+            if self.flavor == DbType::TimescaleDb {
+                // Hypertables and plain tables alike; any error (an old
+                // extension, a view) falls back to reltuples.
+                let approx = sqlx::query_scalar::<_, Option<i64>>(
+                    "SELECT approximate_row_count(format('%I.%I', $1::text, $2::text)::regclass)",
+                )
+                .bind(&table.schema)
+                .bind(&table.name)
+                .fetch_optional(pool)
+                .await;
+                if let Ok(Some(Some(n))) = approx {
+                    if n > 0 {
+                        return Ok(Some(Some(n)));
+                    }
+                }
+            }
             sqlx::query_scalar::<_, Option<i64>>(
                 "SELECT c.reltuples::bigint FROM pg_class c \
                  JOIN pg_namespace n ON n.oid = c.relnamespace \
@@ -278,6 +308,24 @@ impl DbSession for PostgresSession {
             .acquire()
             .await
             .map_err(|e| DbError::with_source("failed to connect to PostgreSQL", e))?;
+        if self.flavor == DbType::CockroachDb {
+            // No pg_cancel_backend: cancel this session's running
+            // statements by the session id, from another pool connection.
+            let session: String = sqlx::query_scalar("SHOW session_id")
+                .fetch_one(&mut *conn)
+                .await
+                .map_err(super::util::query_error)?;
+            let kill = async move {
+                let _ = sqlx::query(
+                    "CANCEL QUERIES IF EXISTS (SELECT query_id FROM [SHOW CLUSTER STATEMENTS] \
+                     WHERE session_id = $1)",
+                )
+                .bind(session)
+                .execute(pool)
+                .await;
+            };
+            return cancellable(run_statement(&mut conn, sql, limit), cancel, Some(kill)).await;
+        }
         // The backend pid lets Stop cancel the statement server-side
         // (`pg_cancel_backend` from another pool connection).
         let pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
@@ -401,7 +449,7 @@ impl DbSession for PostgresSession {
 }
 
 /// Introspect one schema: relations with batched columns and primary keys.
-async fn schema_meta(pool: &PgPool, schema: String) -> Result<SchemaMeta, DbError> {
+async fn schema_meta(pool: &PgPool, schema: String, flavor: DbType) -> Result<SchemaMeta, DbError> {
     // relkind: 'r' table, 'p' partitioned table, 'v' view, 'm' matview.
     // The four catalog queries run in parallel (pool connections) — one
     // round trip of latency per schema instead of four.
@@ -418,18 +466,21 @@ async fn schema_meta(pool: &PgPool, schema: String) -> Result<SchemaMeta, DbErro
         .map_err(|e| DbError::with_source(format!("failed to list relations of {schema}"), e))
     };
 
-    #[allow(clippy::type_complexity)]
-    let cols = sqlx::query_as::<
-        _,
-        (String, String, String, String, Option<i32>, Option<i32>, Option<i32>, Option<String>, String),
-    >(
+    // CockroachDB lists its implicit `rowid` key, which `SELECT *` skips.
+    let hidden = if flavor == DbType::CockroachDb { " AND is_hidden = 'NO'" } else { "" };
+    let cols_sql = format!(
         "SELECT table_name, column_name, udt_name, is_nullable, \
                 character_maximum_length, numeric_precision, numeric_scale, \
                 column_default, is_identity::text \
          FROM information_schema.columns \
-         WHERE table_schema = $1 \
-         ORDER BY table_name, ordinal_position",
-    )
+         WHERE table_schema = $1{hidden} \
+         ORDER BY table_name, ordinal_position"
+    );
+    #[allow(clippy::type_complexity)]
+    let cols = sqlx::query_as::<
+        _,
+        (String, String, String, String, Option<i32>, Option<i32>, Option<i32>, Option<String>, String),
+    >(&cols_sql)
     .bind(&schema)
     .fetch_all(pool);
     let cols = async {
@@ -473,9 +524,10 @@ async fn schema_meta(pool: &PgPool, schema: String) -> Result<SchemaMeta, DbErro
     let mut by_table: BTreeMap<String, Vec<ColumnMeta>> = BTreeMap::new();
     for (t, c, udt, nullable, char_len, num_prec, num_scale, default, identity) in cols {
         let is_identity = identity == "YES";
+        // CockroachDB's SERIAL default is unique_rowid().
         let is_serial = default
             .as_deref()
-            .is_some_and(|d| d.starts_with("nextval("));
+            .is_some_and(|d| d.starts_with("nextval(") || d.starts_with("unique_rowid("));
         by_table.entry(t).or_default().push(ColumnMeta {
             name: c,
             type_: type_label(&udt, char_len, num_prec, num_scale),
