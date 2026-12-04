@@ -81,7 +81,7 @@ impl DataBridge {
                             .bg(p.card)
                             .border_1()
                             .border_color(p.border)
-                            .rounded(px(10.))
+                            .rounded(px(theme::RADIUS_LG))
                             .shadow_md()
                             .overflow_hidden()
                             .child(self.wizard_header(cx))
@@ -161,11 +161,11 @@ impl DataBridge {
                 .items_center()
                 .gap_2()
                 .px_2()
-                .py(px(6.))
+                .py(theme::scaled(theme::SPACE_SM))
                 .border_1()
                 .border_color(p.border)
                 .border_dashed()
-                .rounded(px(8.))
+                .rounded(px(theme::RADIUS_MD))
                 .cursor_pointer()
                 .hover(move |s| s.border_color(p.primary.opacity(0.7)).bg(p.accent))
                 .on_click(cx.listener(|this, _, _, cx| {
@@ -214,10 +214,10 @@ impl DataBridge {
                 .items_center()
                 .gap_2()
                 .px_2()
-                .py(px(6.))
+                .py(theme::scaled(theme::SPACE_SM))
                 .border_1()
                 .border_color(p.border)
-                .rounded(px(8.))
+                .rounded(px(theme::RADIUS_MD))
                 .child(
                     svg()
                         .path(t.brand_icon())
@@ -310,7 +310,7 @@ impl DataBridge {
                     .child(
                         h_flex()
                             .items_center()
-                            .gap(px(6.))
+                            .gap(theme::scaled(theme::SPACE_SM))
                             .child(
                                 Icon::new(IconName::File)
                                     .size_4()
@@ -353,7 +353,7 @@ impl DataBridge {
                             .flex_1()
                             .min_h_0()
                             .overflow_y_scroll()
-                            .gap(px(6.))
+                            .gap(theme::scaled(theme::SPACE_SM))
                             .when(self.connections.is_empty(), |this| {
                                 this.child(
                                     div()
@@ -379,7 +379,7 @@ impl DataBridge {
                                             .gap_3()
                                             .px_3()
                                             .py_2()
-                                            .rounded(px(8.))
+                                            .rounded(px(theme::RADIUS_MD))
                                             .cursor_pointer()
                                             .hover(move |s| s.bg(p.accent))
                                             .child(
@@ -394,7 +394,7 @@ impl DataBridge {
                                                     .flex_1()
                                                     .min_w_0()
                                                     .overflow_x_hidden()
-                                                    .gap(px(2.))
+                                                    .gap(theme::scaled(theme::SPACE_2XS))
                                                     .child(
                                                         div()
                                                             .w_full()
@@ -431,7 +431,7 @@ impl DataBridge {
                                                     .flex_none()
                                                     .items_center()
                                                     .justify_center()
-                                                    .rounded(px(4.))
+                                                    .rounded(px(theme::RADIUS_XS))
                                                     .cursor_pointer()
                                                     .text_color(p.muted_fg)
                                                     .hover(
@@ -505,9 +505,9 @@ impl DataBridge {
                     h_flex()
                         .gap_2()
                         .items_center()
-                        .px(px(12.))
-                        .py(px(8.))
-                        .rounded(px(4.))
+                        .px(theme::scaled(theme::SPACE_LG))
+                        .py(theme::scaled(theme::SPACE_MD))
+                        .rounded(px(theme::RADIUS_XS))
                         .border_1()
                         .border_color(p.primary.opacity(0.3))
                         .bg(p.primary.opacity(0.1))
@@ -527,7 +527,7 @@ impl DataBridge {
             // Fields ↔ URL mode switch
             .child(
                 h_flex()
-                    .gap(px(6.))
+                    .gap(theme::scaled(theme::SPACE_SM))
                     .child(mode_btn(
                         "mode-fields",
                         tr!("connect.fields"),
@@ -551,11 +551,11 @@ impl DataBridge {
             )
             .child(
                 h_flex()
-                    .gap(px(6.))
+                    .gap(theme::scaled(theme::SPACE_SM))
                     .items_center()
-                    .px(px(6.))
-                    .py(px(2.))
-                    .rounded(px(4.))
+                    .px(theme::scaled(theme::SPACE_SM))
+                    .py(theme::scaled(theme::SPACE_2XS))
+                    .rounded(px(theme::RADIUS_XS))
                     .bg(p.accent)
                     .text_size(theme::scaled(theme::TEXT_SM))
                     .text_color(p.primary)
@@ -578,7 +578,7 @@ impl DataBridge {
                     .when(!is_embedded, |this| {
                         this.child(
                             h_flex()
-                                .gap(px(10.))
+                                .gap(theme::scaled(theme::SPACE_LG))
                                 .child(
                                     div()
                                         .flex_1()
@@ -591,7 +591,7 @@ impl DataBridge {
                         )
                         .child(field(tr!("connect.database"), &d.database))
                         .child(
-                            h_flex().gap(px(10.))
+                            h_flex().gap(theme::scaled(theme::SPACE_LG))
                                 .child(
                                     div()
                                         .flex_1()
@@ -618,9 +618,9 @@ impl DataBridge {
                     h_flex()
                         .gap_2()
                         .items_center()
-                        .px(px(12.))
-                        .py(px(8.))
-                        .rounded(px(4.))
+                        .px(theme::scaled(theme::SPACE_LG))
+                        .py(theme::scaled(theme::SPACE_MD))
+                        .rounded(px(theme::RADIUS_XS))
                         .border_1()
                         .border_color(border.opacity(0.4))
                         .bg(bg.opacity(0.1))
@@ -668,7 +668,7 @@ impl DataBridge {
             .child(
                 gpui_component::spinner::Spinner::new()
                     .icon(IconName::LoaderCircle)
-                    .with_size(Size::Size(px(30.)))
+                    .with_size(Size::Large)
                     .color(p.primary),
             )
             .child(
@@ -676,6 +676,12 @@ impl DataBridge {
                     .text_size(theme::scaled(theme::TEXT_LG))
                     .text_color(p.muted_fg)
                     .child(tr!("connect.connecting", target = format!("{host}{port_suffix}"))),
+            )
+            .child(
+                Button::new("cancel-connect")
+                    .outline()
+                    .label(tr!("common.cancel"))
+                    .on_click(cx.listener(|this, _, _, cx| this.cancel_connect(cx))),
             )
     }
 
@@ -707,12 +713,16 @@ impl DataBridge {
                 )
                 .child(div().flex_1())
                 .child(
+                    // While a test runs the button cancels it.
                     Button::new("test")
                         .outline()
-                        .label(if testing { tr!("connect.testing") } else { tr!("connect.test") })
-                        .disabled(testing)
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.run_test(false, window, cx);
+                        .label(if testing { tr!("common.cancel") } else { tr!("connect.test") })
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            if testing {
+                                this.cancel_connect(cx);
+                            } else {
+                                this.run_test(false, window, cx);
+                            }
                         })),
                 )
                 .child(
@@ -804,6 +814,8 @@ impl DataBridge {
             }
         };
         self.wizard.testing = true;
+        self.wizard.connect_id += 1;
+        let attempt = self.wizard.connect_id;
         self.wizard.error = None;
         self.wizard.test_ok = false;
         if final_connect {
@@ -826,6 +838,9 @@ impl DataBridge {
         cx.spawn(async move |this, cx| {
             let result = rx.await;
             this.update(cx, |db, cx| {
+                if db.wizard.connect_id != attempt {
+                    return; // cancelled (or superseded) meanwhile
+                }
                 db.wizard.testing = false;
                 match result {
                     Ok(Ok(_)) => {
@@ -849,6 +864,19 @@ impl DataBridge {
             .ok();
         })
         .detach();
+    }
+
+    /// Cancel the connect / test in flight: its ping result is dropped
+    /// when it arrives (`connect_id`), and the form comes back as it was.
+    pub fn cancel_connect(&mut self, cx: &mut Context<Self>) {
+        if !self.wizard.testing {
+            return;
+        }
+        self.wizard.connect_id += 1;
+        self.wizard.testing = false;
+        self.wizard.error = None;
+        self.wizard.phase = Phase::Form;
+        cx.notify();
     }
 
     // ---------------- SQLite file opening (drop + file picker) ----------------
@@ -1196,7 +1224,7 @@ fn ssh_section(d: &Draft, cx: &mut Context<DataBridge>) -> Div {
             .text_color(p.muted_fg)
             .child(text)
     };
-    let mut methods = h_flex().gap(px(6.));
+    let mut methods = h_flex().gap(theme::scaled(theme::SPACE_SM));
     for (id, label, mode) in [
         ("ssh-password", tr!("connect.ssh_password_auth"), SshAuth::Password),
         ("ssh-key", tr!("connect.ssh_key_auth"), SshAuth::Key),
@@ -1245,12 +1273,12 @@ fn ssh_section(d: &Draft, cx: &mut Context<DataBridge>) -> Div {
     };
     let body = v_flex()
         .gap_3()
-        .pl(px(12.))
+        .pl(theme::scaled(theme::SPACE_LG))
         .border_l_2()
         .border_color(p.primary.opacity(0.3))
         .child(
             h_flex()
-                .gap(px(10.))
+                .gap(theme::scaled(theme::SPACE_LG))
                 .child(
                     div()
                         .flex_1()
@@ -1327,9 +1355,9 @@ fn mode_btn(
         .flex()
         .items_center()
         .justify_center()
-        .px(px(12.))
-        .py(px(8.))
-        .rounded(px(6.))
+        .px(theme::scaled(theme::SPACE_LG))
+        .py(theme::scaled(theme::SPACE_MD))
+        .rounded(px(theme::RADIUS_SM))
         .border_1()
         .border_color(if active {
             p.primary.opacity(0.6)

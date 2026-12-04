@@ -63,6 +63,13 @@ pub struct Palette {
     pub statusbar_fg: Hsla,
     pub conn_ok: Hsla,
     pub conn_err: Hsla,
+    /// Caution: warnings, pending states (the kit's `warning` too).
+    pub warning: Hsla,
+    /// Backdrop behind modal dialogs (translucent).
+    pub overlay: Hsla,
+    /// Loading placeholders (`Skeleton`); translucent so it reads on any
+    /// surface it sits on.
+    pub skeleton: Hsla,
     pub keyword: Hsla,
     pub string: Hsla,
     pub number: Hsla,
@@ -134,6 +141,9 @@ palette_tokens!(
     statusbar_fg,
     conn_ok,
     conn_err,
+    warning,
+    overlay,
+    skeleton,
     keyword,
     string,
     number,
@@ -203,6 +213,9 @@ pub fn dark_palette() -> Palette {
         statusbar_fg: muted_fg,
         conn_ok: p(0x3FB950),
         conn_err: p(0xFF6369),
+        warning: p(0xE3B341),
+        overlay: p(0x000000).opacity(0.5),
+        skeleton: muted_fg.opacity(0.22),
         keyword: p(0x3FB950),
         string: p(0xE8873C),
         number: p(0xE3B341),
@@ -261,6 +274,9 @@ pub fn light_palette() -> Palette {
         statusbar_fg: p(0x5C636E),
         conn_ok: p(0x1A7F37),
         conn_err: p(0xD1242F),
+        warning: p(0x9A6700),
+        overlay: p(0x000000).opacity(0.3),
+        skeleton: p(0x5C636E).opacity(0.16),
         keyword: p(0x1A7F37),
         string: p(0xBF4A0A),
         number: p(0x9A6700),
@@ -395,12 +411,13 @@ fn theme_colors(base: ThemeColor, pal: &Palette) -> ThemeColor {
     c.chart_5 = pal.chart_5;
     c.success = pal.conn_ok;
     c.success_foreground = p(0xFFFFFF);
-    c.warning = pal.number;
+    c.warning = pal.warning;
     c.warning_foreground = p(0xFFFFFF);
     c.link = pal.primary;
     c.link_hover = pal.primary_hover;
     c.link_active = pal.primary_hover;
-    c.overlay = p(0x000000).opacity(0.5);
+    c.overlay = pal.overlay;
+    c.skeleton = pal.skeleton;
     c.window_border = pal.border;
     c
 }

@@ -18,13 +18,15 @@
 //! Privacy: only the schema (names and types) is sent — never row data.
 
 use std::fmt::Write as _;
+use std::sync::Arc;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use tokio::sync::{mpsc, oneshot};
 
+use crate::core::chart::ChartRequest;
 use crate::core::error::DbError;
-use crate::core::model::{DbType, Engine, QueryPage, SchemaMeta, first_keyword};
+use crate::core::model::{DbType, Engine, QueryPage, SchemaMeta, TableMeta, first_keyword};
 use crate::core::{runtime, storage};
 
 const FILE: &str = "ai.json";
@@ -265,13 +267,6 @@ pub fn forget_provider(p: &Provider) {
     storage::delete_secret(&p.key_id(), KEY_SUFFIX);
 }
 
-/// Model ids matching `filter` (case-insensitive substring), for the
-/// picker — hosted routers list hundreds of models.
-pub fn filter_models<'a>(models: &'a [String], filter: &str) -> Vec<&'a String> {
-    let f = filter.trim().to_lowercase();
-    models.iter().filter(|m| f.is_empty() || m.to_lowercase().contains(&f)).collect()
-}
-
 /// Manual: SQL in answers runs only on the user's Run click.
 /// Auto: the assistant runs its statements itself and sees the results
 /// (up to [`MAX_AUTO_STEPS`]); destructive ones still wait for a click.
@@ -502,7 +497,18 @@ pub fn system_prompt(dialect: Option<DbType>, schemas: &[SchemaMeta]) -> String 
          warn before any statement that modifies or drops data. Write exactly \
          one statement per ```sql block, valid for the dialect below. Messages \
          starting with [ok] or [error] are results of statements you proposed; \
-         use them to continue or to fix the statement.\n",
+         use them to continue or to fix the statement.\n\
+         \n\
+         You can also show things in the app instead of only describing them:\n\
+         - A chart: a fenced block whose info string is \
+         `chart <bar|line|area|pie> x=<column> y=<column>[,<column>] [agg=sum|avg|min|max|count] [top=<n>] [title=\"…\"]` \
+         and whose body is ONE read-only query returning those columns \
+         (aggregate in the query; bar/pie draw one series). DataBridge runs it \
+         and draws the chart in the chat; you do not see the rows. Use a chart \
+         whenever the user asks to show, plot, visualize or compare numbers.\n\
+         - Workspace tabs: a block with the info string `open`, one line per tab: \
+         `table <schema>.<name>` opens its rows, `diagram <schema>` its relationship diagram. \
+         Use it when the user asks to open or show a table or the structure.\n",
     );
     match dialect {
         Some(t) => {
@@ -562,29 +568,134 @@ pub fn system_prompt(dialect: Option<DbType>, schemas: &[SchemaMeta]) -> String 
     s
 }
 
-/// Split a message into `(is_code, text)` segments: prose vs fenced
-/// code blocks. An unterminated trailing fence (still streaming) counts
-/// as code.
-pub fn segments(text: &str) -> Vec<(bool, String)> {
-    let mut out: Vec<(bool, String)> = Vec::new();
-    let mut code = false;
-    let mut cur = String::new();
-    for line in text.lines() {
-        if line.trim_start().starts_with("```") {
-            if !cur.trim().is_empty() {
-                out.push((code, cur.trim_end().to_string()));
+/// One piece of an assistant message.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Block {
+    /// Prose between fences.
+    Text(String),
+    /// A statement to run (```sql, mongosh, or an untagged fence).
+    Code(String),
+    /// ```` ```chart bar x=… y=… ```` — a read-only query drawn as a chart
+    /// in the chat (the rows never go back to the model).
+    Chart { req: ChartRequest, sql: String },
+    /// ```` ```open ```` — workspace tabs to show the user, one per line.
+    Open(Vec<OpenTarget>),
+}
+
+/// A tab the assistant asks to open (```` ```open ```` lines).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum OpenTarget {
+    /// `table <schema>.<name>` (also `view …`, `collection …`): the
+    /// records grid. Without a schema every schema is searched.
+    Table { schema: Option<String>, name: String },
+    /// `diagram <schema>`: the relationships canvas (default schema when
+    /// omitted).
+    Diagram { schema: Option<String> },
+}
+
+impl OpenTarget {
+    /// One line of an ```` ```open ```` block; `None` for anything else.
+    pub fn parse(line: &str) -> Option<Self> {
+        let clean: String = line
+            .trim()
+            .trim_start_matches(['-', '*'])
+            .chars()
+            .filter(|c| !matches!(c, '"' | '`' | '[' | ']'))
+            .collect();
+        let (verb, rest) = clean.trim().split_once(char::is_whitespace).unwrap_or((clean.trim(), ""));
+        let rest = rest.trim().trim_end_matches(';').trim();
+        let opt = |s: &str| Some(s.to_string()).filter(|s| !s.is_empty());
+        match verb.to_ascii_lowercase().as_str() {
+            "table" | "view" | "collection" | "records" if !rest.is_empty() => {
+                Some(match rest.split_once('.') {
+                    Some((schema, name)) if !name.is_empty() => {
+                        OpenTarget::Table { schema: opt(schema), name: name.to_string() }
+                    }
+                    _ => OpenTarget::Table { schema: None, name: rest.to_string() },
+                })
             }
-            cur.clear();
-            code = !code;
+            "diagram" | "er" | "relationships" => Some(OpenTarget::Diagram { schema: opt(rest) }),
+            _ => None,
+        }
+    }
+}
+
+/// Split a message into prose and fenced blocks, classified by the
+/// fence's info string. An unterminated trailing fence (still streaming)
+/// counts as a block.
+pub fn blocks(text: &str) -> Vec<Block> {
+    let mut out = Vec::new();
+    // The open fence's info string while inside one.
+    let mut fence: Option<String> = None;
+    let mut cur = String::new();
+    let flush = |out: &mut Vec<Block>, fence: &Option<String>, cur: &mut String| {
+        let body = cur.trim_end().to_string();
+        cur.clear();
+        if body.trim().is_empty() {
+            return;
+        }
+        let Some(info) = fence else {
+            out.push(Block::Text(body));
+            return;
+        };
+        let (lang, rest) = info.split_once(char::is_whitespace).unwrap_or((info.as_str(), ""));
+        match lang.to_ascii_lowercase().as_str() {
+            "chart" => out.push(Block::Chart { req: ChartRequest::parse(rest), sql: body.trim().to_string() }),
+            "open" => out.push(Block::Open(body.lines().filter_map(OpenTarget::parse).collect())),
+            _ => out.push(Block::Code(body)),
+        }
+    };
+    for line in text.lines() {
+        if let Some(info) = line.trim_start().strip_prefix("```") {
+            flush(&mut out, &fence, &mut cur);
+            fence = match fence {
+                Some(_) => None,
+                None => Some(info.trim().to_string()),
+            };
             continue;
         }
         cur.push_str(line);
         cur.push('\n');
     }
-    if !cur.trim().is_empty() {
-        out.push((code, cur.trim_end().to_string()));
-    }
+    flush(&mut out, &fence, &mut cur);
     out
+}
+
+/// A statement safe to run without asking (chart queries): one
+/// SELECT-like statement with no write keyword anywhere (data-modifying
+/// CTEs, `EXPLAIN ANALYZE DELETE`), or a mongosh read.
+pub fn is_read_only(sql: &str) -> bool {
+    let stmts = split_statements(sql);
+    let [stmt] = stmts.as_slice() else { return false };
+    let lower = stmt.to_ascii_lowercase();
+    let words: Vec<&str> = lower.split(|c: char| !c.is_alphanumeric() && c != '_').collect();
+    match first_keyword(stmt).as_str() {
+        "db" => {
+            let compact: String = lower.chars().filter(|c| !c.is_whitespace()).collect();
+            [".find(", ".aggregate(", ".countdocuments(", ".distinct(", ".count("]
+                .iter()
+                .any(|m| compact.contains(m))
+                && !["insert", "update", "delete", "remove", "drop", "create", "rename", "replace", "$out", "$merge", "bulkwrite", "findoneand"]
+                    .iter()
+                    .any(|w| compact.contains(w))
+        }
+        "select" | "with" | "show" | "explain" | "table" | "values" | "describe" | "desc" => !words
+            .iter()
+            .any(|w| matches!(*w, "insert" | "update" | "delete" | "drop" | "truncate" | "alter" | "merge" | "into" | "create" | "grant")),
+        _ => false,
+    }
+}
+
+/// The table an [`OpenTarget::Table`] names: exact schema when given,
+/// else the first schema that has it (tables before views; names match
+/// case-insensitively).
+pub fn find_table(schemas: &[SchemaMeta], schema: Option<&str>, name: &str) -> Option<Arc<TableMeta>> {
+    schemas
+        .iter()
+        .filter(|s| schema.is_none_or(|w| s.name.eq_ignore_ascii_case(w)))
+        .flat_map(|s| s.tables.iter().chain(s.views.iter()))
+        .find(|t| t.name.eq_ignore_ascii_case(name))
+        .cloned()
 }
 
 // ---------------- conversations ----------------
@@ -749,9 +860,16 @@ pub fn repeats_failure(entries: &[Entry], sql: &str) -> bool {
         .any(|e| matches!(e, Entry::Exec { sql, ok: false, .. } if norm_sql(sql) == n))
 }
 
-/// The fenced code blocks of an answer, in order.
+/// The statement blocks of an answer, in order.
+/// Chart and open blocks are not statements: the chat handles them.
 pub fn sql_of(text: &str) -> Vec<String> {
-    segments(text).into_iter().filter(|(c, _)| *c).map(|(_, s)| s).collect()
+    blocks(text)
+        .into_iter()
+        .filter_map(|b| match b {
+            Block::Code(s) => Some(s),
+            _ => None,
+        })
+        .collect()
 }
 
 /// A statement outcome as `(ok, text)`: a compact TSV preview for result
@@ -847,13 +965,6 @@ mod tests {
     }
 
     #[test]
-    fn model_filter_is_case_insensitive() {
-        let m: Vec<String> = ["openai/gpt-4o", "meta-llama/Llama-3.3-70B", "qwen/qwen3"].map(String::from).into();
-        assert_eq!(filter_models(&m, "llama").len(), 1);
-        assert_eq!(filter_models(&m, " ").len(), 3);
-    }
-
-    #[test]
     fn sse_parses_split_chunks_and_done() {
         let mut p = SseParser::default();
         let a = p.feed(b"data: {\"choices\":[{\"delta\":{\"content\":\"Hel");
@@ -882,23 +993,80 @@ mod tests {
     }
 
     #[test]
-    fn splits_prose_and_code() {
-        let s = segments("Here:
+    fn splits_prose_code_charts_and_opens() {
+        let b = blocks("Here:
 ```sql
 SELECT 1;
 ```
 Done.
+```chart line x=day y=revenue title=\"Daily revenue\"
+SELECT day, sum(total) AS revenue FROM orders GROUP BY day
+```
+```open
+table public.orders
+- diagram `public`
+nonsense
+```
 ```
 SELECT 2");
+        assert_eq!(b[0], Block::Text("Here:".into()));
+        assert_eq!(b[1], Block::Code("SELECT 1;".into()));
+        assert_eq!(b[2], Block::Text("Done.".into()));
+        let Block::Chart { req, sql } = &b[3] else { panic!("{:?}", b[3]) };
+        assert_eq!(req.kind, Some(crate::core::chart::ChartKind::Line));
+        assert_eq!(req.ys, ["revenue"]);
+        assert_eq!(req.title.as_deref(), Some("Daily revenue"));
+        assert!(sql.starts_with("SELECT day"));
         assert_eq!(
-            s,
-            vec![
-                (false, "Here:".into()),
-                (true, "SELECT 1;".into()),
-                (false, "Done.".into()),
-                (true, "SELECT 2".into()),
-            ]
+            b[4],
+            Block::Open(vec![
+                OpenTarget::Table { schema: Some("public".into()), name: "orders".into() },
+                OpenTarget::Diagram { schema: Some("public".into()) },
+            ])
         );
+        assert_eq!(b[5], Block::Code("SELECT 2".into()));
+        assert_eq!(sql_of(&format!("```chart
+SELECT 1
+```
+```sql
+SELECT 2
+```")), ["SELECT 2"]);
+    }
+
+    #[test]
+    fn open_targets_and_table_lookup() {
+        assert_eq!(OpenTarget::parse("collection shop.orders"), Some(OpenTarget::Table { schema: Some("shop".into()), name: "orders".into() }));
+        assert_eq!(OpenTarget::parse("table users;"), Some(OpenTarget::Table { schema: None, name: "users".into() }));
+        assert_eq!(OpenTarget::parse("diagram"), Some(OpenTarget::Diagram { schema: None }));
+        assert_eq!(OpenTarget::parse("table"), None);
+        let t = |schema: &str, name: &str| {
+            Arc::new(TableMeta {
+                name: name.into(),
+                schema: schema.into(),
+                kind: crate::core::model::NodeKind::Table,
+                columns: Vec::new(),
+                row_count: 0,
+            })
+        };
+        let schemas = vec![
+            SchemaMeta { name: "a".into(), tables: vec![t("a", "x")], views: vec![], functions: vec![] },
+            SchemaMeta { name: "b".into(), tables: vec![t("b", "Orders")], views: vec![], functions: vec![] },
+        ];
+        assert_eq!(find_table(&schemas, None, "orders").unwrap().schema, "b");
+        assert!(find_table(&schemas, Some("a"), "orders").is_none());
+        assert!(find_table(&schemas, Some("B"), "ORDERS").is_some());
+    }
+
+    #[test]
+    fn read_only_detection() {
+        assert!(is_read_only("SELECT status, count(*) FROM orders GROUP BY 1"));
+        assert!(is_read_only("WITH t AS (SELECT 1) SELECT * FROM t;"));
+        assert!(!is_read_only("WITH d AS (DELETE FROM t RETURNING *) SELECT * FROM d"));
+        assert!(!is_read_only("SELECT 1; SELECT 2"));
+        assert!(!is_read_only("UPDATE t SET a = 1 WHERE id = 2"));
+        assert!(is_read_only("db.orders.aggregate([{ $group: { _id: '$status', n: { $sum: 1 } } }])"));
+        assert!(!is_read_only("db.orders.aggregate([{ $out: 'copy' }])"));
+        assert!(!is_read_only("db.orders.insertOne({ a: 1 })"));
     }
 
     #[test]

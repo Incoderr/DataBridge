@@ -1,6 +1,6 @@
 [package]
 name = "databridge-gpui"
-version = "0.7.0"
+version = "0.8.0"
 edition = "2024"
 description = "DataBridge — database explorer UI built with GPUI"
 
@@ -35,9 +35,11 @@ serde_json = "1"
 # every Entry::new() fails and all secrets are silently lost.
 keyring = { version = "3", features = ["windows-native", "apple-native", "linux-native"] }
 rfd = "0.15"
-# UI translations (locales/app.yml). Already in the tree via gpui-component,
+# UI translations (locales/<locale>.yml). Already in the tree via gpui-component,
 # which shares the same process-wide locale for its own strings.
 rust-i18n = "4"
+# OS UI language for the default locale (already in the tree via cosmic-text).
+sys-locale = "0.3"
 # Types of gpui-component's `CompletionProvider` (SQL editor autocompletion);
 # keep in step with the version gpui-component depends on.
 lsp-types = "0.97"
@@ -71,3 +73,10 @@ windows-sys = { version = "0.61", features = ["Win32_NetworkManagement_Dns", "Wi
 
 [dev-dependencies]
 gpui = { package = "gpui-pre", version = "=0.3.12", features = ["test-support"] }
+
+# Dependencies (gpui, taffy, wgpu, sqlx…) are optimized even in dev builds:
+# unoptimized, every full repaint — gpui repaints the whole window on each
+# step of a window drag — cost ~10x more CPU and the window stuttered.
+# Our own crate stays at opt-level 0 so incremental rebuilds stay fast.
+[profile.dev.package."*"]
+opt-level = 2

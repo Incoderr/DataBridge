@@ -17,7 +17,7 @@ src/drivers/   one DbSession impl per engine: postgres, mysql, sqlite (sqlx),
                mongo/ (own client), clickhouse (HTTP), ssh (tunnel wrapper), util
 src/ui/        GPUI views; root entity DataBridge in app.rs
 assets/        fonts (include_bytes!) and SVG icons
-locales/app.yml  UI strings, en + ru
+locales/       UI strings, one file per language (<locale>.yml)
 installer/     Inno Setup script (built by CI)
 site/          Astro landing page — separate pnpm toolchain with its own AGENTS.md
 ```
@@ -74,7 +74,7 @@ Tests that need a live server are `#[ignore]`d (e.g.
   counter before spawning, re-check it before applying. Reference:
   `RecordsDelegate::load` in `ui/workspace.rs`. Existing counters
   (`load_id`, `run_id`, `send_id`, `save_id`, `drop_id`, `schemas_id`,
-  `export_id`, `update_id`, `fk_gen`) must survive refactors.
+  `export_id`, `update_id`, `fk_gen`, `chart_gen`) must survive refactors.
 
 ## Checklists
 
@@ -93,16 +93,23 @@ an arm in `registry::{is_supported, driver}`, mock tree in `core/mock.rs`,
 and every `match …engine()` the compiler points at. New crates need
 justification (see Dependencies).
 
-**New UI string:** `tr!("key")` with the key in `locales/app.yml` in both
-`en` and `ru` (`every_ui_key_is_translated` fails otherwise). Not
-translated: driver/server errors, SQL, brand names, `PK`/`FK`/`NULL`.
+**New UI string:** `tr!("key")` with the key in every `locales/<locale>.yml`
+(`every_ui_key_is_translated`, `every_locale_has_every_key` and the
+`%{placeholder}` names must match `en.yml`). Not translated: driver/server
+errors, SQL, brand names, `PK`/`FK`/`NULL`.
+
+**New UI language:** `locales/<locale>.yml` with every key of `en.yml`, a
+`settings::Language` variant (`ALL`, `key`, native `label`) and its OS tag in
+`Language::from_os_tag`. Default (`settings.json` `"language": ""`) follows
+the OS via `sys-locale`; kit strings fall back to `en` for locales
+gpui-component does not ship.
 
 **New shortcut:** a row in `ui/keymap.rs` `COMMANDS`, a `keys.<id>` label in
-both languages, a handler in its key context
+every language, a handler in its key context
 (`command_table_is_consistent`).
 
 **New palette color:** `palette_tokens!` entry in `ui/theme.rs`, a place in
-`colors::GROUPS`, `color.<token>` labels in both languages.
+`colors::GROUPS`, `color.<token>` labels in every language.
 
 **New icon:** every `"icons/….svg"` the UI names must load
 (`every_icon_path_in_the_ui_loads`). Glyphs outside the kit's set go into
@@ -117,12 +124,21 @@ so grids, tree and diagrams refresh.
   blocks in their own files; heavy interactive views are their own entities.
 - Prefer `gpui-component` widgets over raw gpui elements.
 - Colors only from `theme::palette(cx)`. Exceptions: `DbType::brand_color()`
-  and grid type colors (`kind_color`).
-- Sizes from `ui/tokens.rs` (re-exported by `theme`). Text sizes via
-  `theme::scaled(theme::TEXT_*)`, never raw `text_size(px(..))`. Controls
-  stay gpui-component's default `Size::Medium`; `.small()` only for chips;
-  never `.xsmall()`. Icons `size_4()`, never `Size::Size(px(..))`.
-  Only hairlines/splitters stay in `px`.
+  and grid type colors (`kind_color`). Semantic tokens exist for states
+  (`conn_ok` = success, `conn_err` = error, `warning`), modal backdrops
+  (`overlay`) and loading placeholders (`skeleton`, also the kit's
+  `Skeleton`) — use them instead of ad-hoc `black().opacity(..)` or
+  `muted_fg.opacity(..)`.
+- Sizes from `ui/tokens.rs` (re-exported by `theme`): spacing
+  `theme::scaled(SPACE_*)`, radii `px(RADIUS_*)`, text
+  `theme::scaled(TEXT_*)`, never raw `text_size(px(..))`. Controls stay
+  gpui-component's default `Size::Medium`; `.small()` only for chips;
+  never `.xsmall()`; row and tab actions use `ROW_ACTION`. Icons
+  `size_4()`, never `Size::Size(px(<literal>))`. Literal `px` stays only
+  for hairlines (0/1), negative centering offsets and layout dimensions
+  (widths, `max_h`). The schema diagram is the one exception: its canvas
+  zooms itself (`px(TOKEN * z)`, its own `TEXT_*` constants).
+  `ui_uses_tokens` (`ui/tokens.rs`) greps for these.
 - Theme edits go through `Theme::update`, never `Theme::global_mut`.
 
 ## Gotchas
@@ -138,6 +154,10 @@ so grids, tree and diagrams refresh.
   trigger reads `DataBridge` while it is leased).
 - **Main-thread stack is 8 MB** (`build.rs`). Keep it; debug builds overflow
   1 MB.
+- **Dev profile optimizes dependencies** (`[profile.dev.package."*"]
+  opt-level = 2` in `Cargo.toml`). Keep it: gpui repaints the whole window
+  on every step of a window drag, and unoptimized gpui/taffy/wgpu made that
+  ~10x more expensive (the window froze while moving).
 - **App icon:** `assets/app.ico` (PNG images 16–256, drawn from
   `assets/logo.svg`) becomes icon resource **1** via `build.rs` (MSVC only)
   — GPUI loads exactly that id for the window. The installer uses the same
@@ -161,7 +181,8 @@ No new crates without a reason stated in the PR. Already sanctioned:
 `reqwest` (rustls-no-provider), `rustls` + `ring` (no aws-lc-rs), `bson`
 and the RustCrypto / rustls crates the Mongo client uses, `russh`
 (ring + rsa), `rust-i18n` 4, `windows-sys` features already enabled,
-`gpui-pre` `test-support` (dev only). Prefer a small own client over a
+`gpui-pre` `test-support` (dev only), `sys-locale` (OS language; already
+pulled in by cosmic-text). Prefer a small own client over a
 crate that drags in a large tree (as done for MongoDB and ClickHouse).
 
 ## Code style

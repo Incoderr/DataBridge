@@ -103,6 +103,10 @@ impl RecordsView {
             d.page = 0;
             d.load(cx);
         });
+        // The Chart view follows the filters too.
+        if self.chart_view {
+            self.load_chart(cx);
+        }
         cx.notify();
     }
 

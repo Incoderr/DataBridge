@@ -19,9 +19,10 @@ use gpui::{
 };
 use gpui_component::button::{Button, ButtonCustomVariant, ButtonVariants as _};
 use gpui_component::dock::{BasePanel, Panel, PanelEvent};
-use gpui_component::{ActiveTheme as _, IconName, Sizable as _, h_flex};
+use gpui_component::{ActiveTheme as _, IconName, Sizable as _, Size, h_flex};
 
 use crate::ui::app::DataBridge;
+use crate::ui::theme;
 
 /// Persisted-layout name of every workspace panel (layouts are not saved
 /// yet; the name only has to be stable).
@@ -129,15 +130,16 @@ impl Panel for WorkspacePanel {
                 this.child(
                     div()
                         .flex_none()
-                        // 8 px + the button's 4 px inset = the skin's 12 px.
+                        // 8 px + the button's inset ≈ the skin's 12 px.
                         .ml_2()
-                        .mr(-px(4.))
+                        .mr(-px(theme::SPACE_XS))
                         // Not a tab drag / select.
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .child(
                             Button::new("close-lone-tab")
                                 .icon(IconName::Close)
-                                .xsmall()
+                                // A row/tab action, like the tree's "⋮".
+                                .with_size(Size::Size(px(theme::ROW_ACTION * theme::palette(cx).scale)))
                                 .custom(
                                     ButtonCustomVariant::new(cx)
                                         .foreground(cx.theme().secondary_foreground)

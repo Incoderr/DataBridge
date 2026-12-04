@@ -847,6 +847,29 @@ impl DbSession for MockSession {
                 elapsed_ms: ms,
             });
         }
+        // Columns, aggregates, GROUP BY / ORDER BY / LIMIT over the
+        // generated rows: what charts (and the AI's chart blocks) ask for.
+        if let Some(q) = parse_mock_select(sql) {
+            let meta = tree_for(&self.conn).and_then(|t| {
+                t.schemas
+                    .iter()
+                    .filter(|s| q.schema.as_ref().is_none_or(|want| s.name.eq_ignore_ascii_case(want)))
+                    .flat_map(|s| s.tables.iter().chain(s.views.iter()))
+                    .find(|t| t.name.eq_ignore_ascii_case(&q.table))
+                    .cloned()
+            });
+            let Some(meta) = meta else {
+                return Err(DbError::new(format!("query failed: relation \"{}\" does not exist", q.table)));
+            };
+            let rows = {
+                let edits = self.edits.lock().unwrap();
+                mock_page(&edits, &meta, &TableRef::of(&meta), ms, 0, SELECT_SCAN).rows
+            };
+            let (columns, mut rows) = run_mock_select(&q, &meta, rows)?;
+            let truncated = rows.len() as u64 > limit;
+            rows.truncate(limit as usize);
+            return Ok(QueryPage { columns, rows, rows_affected: 0, truncated, elapsed_ms: ms });
+        }
         // Anything else cannot run here; report a plausible outcome so the
         // editor flow is demoable end-to-end.
         if is_select_like(sql) {
@@ -1203,6 +1226,296 @@ fn mock_sleep_ms(sql: &str) -> u32 {
     (secs.clamp(0.0, 60.0) * 1000.0) as u32
 }
 
+// ---------- Demo SELECTs ----------
+//
+// Enough SQL for the demo to answer the queries charts are made of:
+// `SELECT <col | col AS a | count(*) | sum/avg/min/max(col) [AS a], …>
+//  FROM [schema.]table [GROUP BY cols] [ORDER BY col|alias|n [ASC|DESC]]
+//  [LIMIT n]` over the generated rows (capped at `SELECT_SCAN`). Anything
+// else (WHERE, joins, expressions) falls back to the demo notice.
+
+/// Generated rows a demo SELECT reads at most.
+const SELECT_SCAN: u64 = 2000;
+
+#[derive(Debug, Clone, PartialEq)]
+enum Item {
+    Star,
+    Col { name: String, alias: String },
+    Agg { func: String, arg: Option<String>, alias: String },
+}
+
+#[derive(Debug, Clone, PartialEq)]
+struct MockSelect {
+    schema: Option<String>,
+    table: String,
+    items: Vec<Item>,
+    group: Vec<String>,
+    order: Option<(String, bool)>,
+    limit: Option<u64>,
+}
+
+/// An identifier without quotes and table qualifier (`o."Total"` → `Total`).
+fn ident(s: &str) -> String {
+    let s = s.trim();
+    let last = s.rsplit('.').next().unwrap_or(s);
+    last.trim_matches(|c| c == '"' || c == '`' || c == '[' || c == ']').to_string()
+}
+
+/// Split on top-level commas (not inside parentheses).
+fn split_commas(s: &str) -> Vec<String> {
+    let (mut out, mut cur, mut depth) = (Vec::new(), String::new(), 0i32);
+    for c in s.chars() {
+        match c {
+            '(' => depth += 1,
+            ')' => depth -= 1,
+            ',' if depth == 0 => {
+                out.push(std::mem::take(&mut cur).trim().to_string());
+                continue;
+            }
+            _ => {}
+        }
+        cur.push(c);
+    }
+    if !cur.trim().is_empty() {
+        out.push(cur.trim().to_string());
+    }
+    out
+}
+
+/// Byte offset of a keyword phrase (case-insensitive, whole words).
+fn find_kw(lower: &str, kw: &str) -> Option<usize> {
+    let mut from = 0;
+    while let Some(i) = lower[from..].find(kw) {
+        let at = from + i;
+        let before = lower[..at].chars().next_back().is_none_or(|c| c.is_whitespace() || c == ')');
+        let after = lower[at + kw.len()..].chars().next().is_none_or(|c| c.is_whitespace() || c == '(');
+        if before && after {
+            return Some(at);
+        }
+        from = at + kw.len();
+    }
+    None
+}
+
+fn parse_item(s: &str) -> Option<Item> {
+    let s = s.trim();
+    if s == "*" {
+        return Some(Item::Star);
+    }
+    let lower = s.to_ascii_lowercase();
+    let (expr, alias) = match find_kw(&lower, "as") {
+        Some(at) => (s[..at].trim(), Some(ident(&s[at + 2..]))),
+        None => (s, None),
+    };
+    if let Some(open) = expr.find('(') {
+        let func = expr[..open].trim().to_ascii_lowercase();
+        let arg = expr[open + 1..].trim_end().strip_suffix(')')?.trim();
+        if !matches!(func.as_str(), "count" | "sum" | "avg" | "min" | "max") {
+            return None;
+        }
+        let arg = (arg != "*" && !arg.is_empty()).then(|| ident(arg));
+        let alias = alias.unwrap_or_else(|| func.clone());
+        return Some(Item::Agg { func, arg, alias });
+    }
+    if expr.contains(|c: char| c.is_whitespace() || "+-*/'".contains(c)) {
+        return None;
+    }
+    let name = ident(expr);
+    Some(Item::Col { alias: alias.unwrap_or_else(|| name.clone()), name })
+}
+
+fn parse_mock_select(sql: &str) -> Option<MockSelect> {
+    let sql = sql.trim().trim_end_matches(';').trim();
+    let lower = sql.to_ascii_lowercase();
+    if !lower.starts_with("select") || find_kw(&lower, "join").is_some() || find_kw(&lower, "where").is_some() {
+        return None;
+    }
+    let from = find_kw(&lower, "from")?;
+    let items: Vec<Item> = split_commas(&sql[6..from]).iter().map(|s| parse_item(s)).collect::<Option<_>>()?;
+    let clauses = [find_kw(&lower, "group by"), find_kw(&lower, "order by"), find_kw(&lower, "limit")];
+    let end_of = |start: usize| clauses.iter().flatten().copied().filter(|&c| c > start).min().unwrap_or(sql.len());
+    let target = sql[from + 4..end_of(from)].trim();
+    if target.is_empty() || target.contains(char::is_whitespace) {
+        return None; // aliases, subqueries
+    }
+    let unquote = |s: &str| s.trim_matches(|c| c == '"' || c == '`').to_string();
+    let (schema, table) = match target.split_once('.') {
+        Some((s, t)) => (Some(unquote(s)), unquote(t)),
+        None => (None, unquote(target)),
+    };
+    let group = match clauses[0] {
+        Some(g) => split_commas(&sql[g + 8..end_of(g)]).iter().map(|s| ident(s)).collect(),
+        None => Vec::new(),
+    };
+    let order = match clauses[1] {
+        Some(o) => {
+            let part = sql[o + 8..end_of(o)].trim();
+            let first = split_commas(part).into_iter().next()?;
+            let low = first.to_ascii_lowercase();
+            let desc = low.ends_with(" desc");
+            let expr = first
+                .trim_end_matches(|c: char| c.is_ascii_alphabetic())
+                .trim();
+            let expr = if low.ends_with(" desc") || low.ends_with(" asc") { expr } else { first.as_str() };
+            Some((expr.trim().to_string(), desc))
+        }
+        None => None,
+    };
+    let limit = match clauses[2] {
+        Some(l) => Some(sql[l + 5..].trim().parse().ok()?),
+        None => None,
+    };
+    Some(MockSelect { schema, table, items, group, order, limit })
+}
+
+fn cmp_values(a: &Value, b: &Value) -> std::cmp::Ordering {
+    let num = |v: &Value| match v {
+        Value::Int(i) => Some(*i as f64),
+        Value::Float(f) => Some(*f),
+        Value::Str(s) => s.trim().parse::<f64>().ok(),
+        _ => None,
+    };
+    match (a, b) {
+        (Value::Null, Value::Null) => std::cmp::Ordering::Equal,
+        (Value::Null, _) => std::cmp::Ordering::Greater,
+        (_, Value::Null) => std::cmp::Ordering::Less,
+        _ => match (num(a), num(b)) {
+            (Some(x), Some(y)) => x.total_cmp(&y),
+            _ => a.edit_string().cmp(&b.edit_string()),
+        },
+    }
+}
+
+/// Run a parsed demo SELECT over `rows` of `meta`.
+fn run_mock_select(q: &MockSelect, meta: &TableMeta, rows: Vec<Row>) -> Result<(Vec<ColumnMeta>, Vec<Row>), DbError> {
+    let col_ix = |name: &str| {
+        meta.columns
+            .iter()
+            .position(|c| c.name.eq_ignore_ascii_case(name))
+            .ok_or_else(|| DbError::new(format!("query failed: column \"{name}\" does not exist")))
+    };
+    // Output columns: (meta, source).
+    enum Src {
+        Col(usize),
+        Agg(String, Option<usize>),
+    }
+    let mut out_cols: Vec<(ColumnMeta, Src)> = Vec::new();
+    for item in &q.items {
+        match item {
+            Item::Star => {
+                for (i, c) in meta.columns.iter().enumerate() {
+                    out_cols.push((c.clone(), Src::Col(i)));
+                }
+            }
+            Item::Col { name, alias } => {
+                let i = col_ix(name)?;
+                let mut c = meta.columns[i].clone();
+                c.name = alias.clone();
+                out_cols.push((c, Src::Col(i)));
+            }
+            Item::Agg { func, arg, alias } => {
+                let src = arg.as_deref().map(col_ix).transpose()?;
+                let (kind, type_) = if func == "count" {
+                    (ColumnKind::Int, "bigint")
+                } else if matches!(func.as_str(), "min" | "max") && src.is_some() {
+                    let c = &meta.columns[src.unwrap_or(0)];
+                    (c.kind, c.type_.as_str())
+                } else {
+                    (ColumnKind::Float, "numeric")
+                };
+                let c = ColumnMeta {
+                    name: alias.clone(),
+                    type_: type_.into(),
+                    nullable: true,
+                    primary_key: false,
+                    auto_increment: false,
+                    has_default: false,
+                    kind,
+                };
+                out_cols.push((c, Src::Agg(func.clone(), src)));
+            }
+        }
+    }
+    let grouped = !q.group.is_empty() || out_cols.iter().any(|(_, s)| matches!(s, Src::Agg(..)));
+    let mut out: Vec<Row> = if !grouped {
+        rows.iter()
+            .map(|r| out_cols.iter().map(|(_, s)| match s {
+                Src::Col(i) => r.get(*i).cloned().unwrap_or(Value::Null),
+                Src::Agg(..) => Value::Null,
+            }).collect())
+            .collect()
+    } else {
+        let keys: Vec<usize> = q.group.iter().map(|g| col_ix(g)).collect::<Result<_, _>>()?;
+        let mut order: Vec<String> = Vec::new();
+        let mut groups: HashMap<String, Vec<&Row>> = HashMap::new();
+        for r in &rows {
+            let k: Vec<String> = keys.iter().map(|&i| r.get(i).map(Value::edit_string).unwrap_or_default()).collect();
+            let k = k.join("\u{1f}");
+            groups.entry(k.clone()).or_insert_with(|| {
+                order.push(k);
+                Vec::new()
+            }).push(r);
+        }
+        if rows.is_empty() && keys.is_empty() {
+            order.push(String::new());
+            groups.insert(String::new(), Vec::new());
+        }
+        order
+            .iter()
+            .map(|k| {
+                let members = &groups[k];
+                out_cols
+                    .iter()
+                    .map(|(_, s)| match s {
+                        Src::Col(i) => members.first().and_then(|r| r.get(*i)).cloned().unwrap_or(Value::Null),
+                        Src::Agg(func, src) => {
+                            let vals: Vec<&Value> = match src {
+                                Some(i) => members.iter().filter_map(|r| r.get(*i)).filter(|v| !matches!(v, Value::Null)).collect(),
+                                None => members.iter().map(|_| &Value::Null).collect(),
+                            };
+                            let nums: Vec<f64> = vals.iter().filter_map(|v| crate::core::chart::number(v)).collect();
+                            match func.as_str() {
+                                "count" => Value::Int(vals.len() as i64),
+                                "sum" => Value::Float(nums.iter().sum()),
+                                "avg" if !nums.is_empty() => Value::Float(nums.iter().sum::<f64>() / nums.len() as f64),
+                                "min" => vals.iter().min_by(|a, b| cmp_values(a, b)).map(|v| (*v).clone()).unwrap_or(Value::Null),
+                                "max" => vals.iter().max_by(|a, b| cmp_values(a, b)).map(|v| (*v).clone()).unwrap_or(Value::Null),
+                                _ => Value::Null,
+                            }
+                        }
+                    })
+                    .collect()
+            })
+            .collect()
+    };
+    if let Some((expr, desc)) = &q.order {
+        let lower = expr.to_ascii_lowercase().replace(' ', "");
+        let ix = expr
+            .parse::<usize>()
+            .ok()
+            .and_then(|n| n.checked_sub(1))
+            .or_else(|| out_cols.iter().position(|(c, _)| c.name.eq_ignore_ascii_case(&ident(expr))))
+            .or_else(|| {
+                q.items.iter().position(|it| match it {
+                    Item::Agg { func, arg, .. } => {
+                        lower == format!("{func}({})", arg.as_deref().unwrap_or("*").to_ascii_lowercase())
+                    }
+                    _ => false,
+                })
+            });
+        if let Some(ix) = ix {
+            out.sort_by(|a, b| {
+                let o = cmp_values(&a[ix], &b[ix]);
+                if *desc { o.reverse() } else { o }
+            });
+        }
+    }
+    if let Some(n) = q.limit {
+        out.truncate(n as usize);
+    }
+    Ok((out_cols.into_iter().map(|(c, _)| c).collect(), out))
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
@@ -1255,6 +1568,51 @@ mod tests {
         assert!(last > first * 3 / 2, "{first} → {last}");
         let day = col(daily, "day");
         assert_eq!(gen_value(daily, &day, 364), Value::Str("2026-11-15".into()));
+    }
+
+    #[test]
+    fn demo_selects_project_group_and_order() {
+        use super::*;
+        let q = parse_mock_select("SELECT title, price FROM public.products ORDER BY price DESC LIMIT 5;").unwrap();
+        assert_eq!(q.table, "products");
+        assert_eq!(q.order, Some(("price".into(), true)));
+        assert_eq!(q.limit, Some(5));
+        let q = parse_mock_select("select status, COUNT(*) AS n, avg(o.total) from orders group by status order by 2 desc").unwrap();
+        assert_eq!(q.group, ["status"]);
+        assert!(matches!(&q.items[1], Item::Agg { func, arg: None, alias } if func == "count" && alias == "n"));
+        assert!(parse_mock_select("SELECT * FROM orders WHERE id = 1").is_none());
+        assert!(parse_mock_select("SELECT a + b FROM t").is_none());
+
+        let col = |n: &str, kind| ColumnMeta {
+            name: n.into(),
+            type_: String::new(),
+            nullable: true,
+            primary_key: false,
+            auto_increment: false,
+            has_default: false,
+            kind,
+        };
+        let meta = TableMeta {
+            name: "orders".into(),
+            schema: "public".into(),
+            kind: NodeKind::Table,
+            columns: vec![col("status", ColumnKind::Text), col("total", ColumnKind::Float)],
+            row_count: 3,
+        };
+        let rows = vec![
+            vec![Value::Str("new".into()), Value::Float(10.)],
+            vec![Value::Str("paid".into()), Value::Float(30.)],
+            vec![Value::Str("new".into()), Value::Float(20.)],
+        ];
+        let q = parse_mock_select("SELECT status, count(*) AS n, sum(total) AS s FROM orders GROUP BY status ORDER BY n DESC").unwrap();
+        let (cols, out) = run_mock_select(&q, &meta, rows.clone()).unwrap();
+        assert_eq!(cols.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(), ["status", "n", "s"]);
+        assert_eq!(out[0], vec![Value::Str("new".into()), Value::Int(2), Value::Float(30.)]);
+        assert_eq!(out[1], vec![Value::Str("paid".into()), Value::Int(1), Value::Float(30.)]);
+        let q = parse_mock_select("SELECT total FROM orders ORDER BY total LIMIT 2").unwrap();
+        let (_, out) = run_mock_select(&q, &meta, rows).unwrap();
+        assert_eq!(out, vec![vec![Value::Float(10.)], vec![Value::Float(20.)]]);
+        assert!(run_mock_select(&parse_mock_select("SELECT nope FROM orders").unwrap(), &meta, vec![]).is_err());
     }
 
     #[test]

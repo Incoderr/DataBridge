@@ -21,6 +21,8 @@ use gpui_component::{
 
 use rust_i18n::t;
 
+use crate::core::ai::{self, OpenTarget};
+use crate::core::chart::ChartRequest;
 use crate::core::mock;
 use crate::core::model::{
     ConnectionStatus, DbConnection, DbType, Engine, NodeKind, SchemaMeta, SshAuth, TableMeta, TableRef,
@@ -79,6 +81,9 @@ pub struct WizardState {
     /// The last Test connection succeeded (green notice; `error` wins).
     pub test_ok: bool,
     pub testing: bool,
+    /// Generation of the connect / test probe in flight: Cancel bumps it,
+    /// so a ping that answers afterwards is ignored (stale guard).
+    pub connect_id: u64,
     pub chosen_existing: Option<String>,
     /// The type grid lists every product, not just `DbType::MAIN`.
     pub all_types: bool,
@@ -130,6 +135,13 @@ pub struct DataBridge {
     pub search: Entity<InputState>,
     pub query: String,
     pub expanded: HashSet<String>,
+    /// Tree leaves (`t:schema:name`) whose columns were fetched on expand
+    /// (`probe_columns`): schemaless collections list no columns until
+    /// read. Cleared whenever the schema tree reloads.
+    pub probed: HashSet<String>,
+    /// The first `list_schemas` of a connection is in flight: the tree
+    /// shows skeleton rows instead of an empty state.
+    pub schemas_loading: bool,
     pub filter_only_tables: bool,
     pub nav_width: f32,
     pub resizing_nav: bool,
@@ -201,6 +213,7 @@ impl DataBridge {
             error: None,
             test_ok: false,
             testing: false,
+            connect_id: 0,
             chosen_existing: None,
             all_types: false,
         };
@@ -229,6 +242,8 @@ impl DataBridge {
             search,
             query: String::new(),
             expanded: HashSet::new(),
+            probed: HashSet::new(),
+            schemas_loading: false,
             filter_only_tables: false,
             nav_width: 288.0,
             resizing_nav: false,
@@ -271,6 +286,41 @@ impl DataBridge {
     /// Open a new SQL tab prefilled with `sql` (AI chat "Open in SQL tab").
     pub fn open_query_tab_seeded(&mut self, sql: String, window: &mut Window, cx: &mut Context<Self>) {
         self.open_query_tab_with(Some(sql), window, cx);
+    }
+
+    /// An AI chat ```` ```open ```` line: the table's records or a schema's
+    /// diagram. `false` when the target does not exist in the tree.
+    pub fn open_ai_target(&mut self, t: &OpenTarget, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        match t {
+            OpenTarget::Table { schema, name } => {
+                let Some(meta) = ai::find_table(&self.schemas, schema.as_deref(), name) else {
+                    return false;
+                };
+                let schema = meta.schema.clone();
+                self.open_tab(&schema, meta, window, cx);
+                true
+            }
+            OpenTarget::Diagram { schema } => {
+                let found = match schema {
+                    Some(w) => self.schemas.iter().find(|s| s.name.eq_ignore_ascii_case(w)).map(|s| s.name.clone()),
+                    None => self.default_schema(),
+                };
+                let Some(schema) = found else { return false };
+                self.open_diagram(&schema, window, cx);
+                true
+            }
+        }
+    }
+
+    /// AI chat "Open in tab" on a chart: a SQL tab with the query that
+    /// runs it at once and shows the result as that chart.
+    pub fn open_chart_tab(&mut self, sql: String, req: ChartRequest, window: &mut Window, cx: &mut Context<Self>) {
+        let before = self.tabs.len();
+        self.open_query_tab_with(Some(sql), window, cx);
+        let Some(tab) = self.tabs.get(before) else { return };
+        if let Some(WorkspaceView::Query(q)) = self.views.get(&tab.id).cloned() {
+            q.update(cx, |q, cx| q.run_as_chart(req, window, cx));
+        }
     }
 
     // ---------------- actions ----------------
@@ -572,6 +622,7 @@ impl DataBridge {
         self.session = None;
         self.schemas_id += 1;
         self.schemas.clear();
+        self.schemas_loading = false;
         self.clear_tabs();
         cx.notify();
     }
@@ -598,6 +649,42 @@ impl DataBridge {
         cx.notify();
     }
 
+    /// A tree leaf without known columns (a MongoDB collection not opened
+    /// yet) was expanded: read one small page — the driver infers the
+    /// columns from it — and patch them in. Once per leaf per tree load;
+    /// a leaf that still has none afterwards loses its chevron.
+    pub fn probe_columns(&mut self, meta: Arc<TableMeta>, cx: &mut Context<Self>) {
+        let id = crate::ui::nav_tree::leaf_id(&meta.schema, &meta.name);
+        if !meta.columns.is_empty() || !self.probed.insert(id) {
+            return;
+        }
+        let Some(session) = self.session.clone() else {
+            return;
+        };
+        let load = self.schemas_id;
+        let rx = session.fetch_rows(TableRef::of(&meta), Default::default(), 0, 20);
+        cx.spawn(async move |this, cx| {
+            let columns = match rx.await {
+                Ok(Ok(page)) => page.columns.unwrap_or_default(),
+                _ => Vec::new(),
+            };
+            this.update(cx, |this, cx| {
+                if this.schemas_id != load {
+                    return; // the tree reloaded / disconnected meanwhile
+                }
+                if columns.is_empty() {
+                    cx.notify(); // drop the chevron
+                    return;
+                }
+                let mut patched = (*meta).clone();
+                patched.columns = columns;
+                this.patch_table_meta(Arc::new(patched), cx);
+            })
+            .ok();
+        })
+        .detach();
+    }
+
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
         let active = self.active_tab.and_then(|i| self.tabs.get(i)).map(|t| t.id.clone());
         match active.and_then(|id| self.views.get(&id).cloned()) {
@@ -622,8 +709,8 @@ impl DataBridge {
     }
 
     /// A connection was established: enter the explorer. The schema tree
-    /// loads asynchronously through the session; the tree area shows its
-    /// empty state until it arrives.
+    /// loads asynchronously through the session; the tree area shows
+    /// skeleton rows until it arrives.
     pub fn on_connected(&mut self, conn: DbConnection, cx: &mut Context<Self>) {
         // Open the data-plane session first; a failure keeps us in the wizard.
         let session = match registry::open(&conn) {
@@ -657,6 +744,7 @@ impl DataBridge {
         self.wizard.error = None;
 
         self.schemas_id += 1;
+        self.schemas_loading = true;
         let load = self.schemas_id;
         let rx = session.list_schemas();
         cx.spawn(async move |this, cx| {
@@ -667,7 +755,9 @@ impl DataBridge {
                             return; // disconnected / superseded meanwhile
                         }
                         this.schemas = schemas;
+                        this.schemas_loading = false;
                         this.expanded = Self::initial_expanded(&this.schemas);
+                        this.probed.clear();
                         cx.notify();
                     })
                     .ok();
@@ -680,7 +770,15 @@ impl DataBridge {
                     })
                     .ok();
                 }
-                Err(_) => {}
+                Err(_) => {
+                    this.update(cx, |this, cx| {
+                        if this.schemas_id == load {
+                            this.schemas_loading = false;
+                            cx.notify();
+                        }
+                    })
+                    .ok();
+                }
             }
         })
         .detach();
@@ -729,6 +827,7 @@ impl DataBridge {
                     .collect();
                 this.expanded.extend(Self::initial_expanded(&fresh));
                 this.schemas = schemas;
+                this.probed.clear();
                 cx.notify();
             })
             .ok();
@@ -1143,13 +1242,13 @@ impl DataBridge {
                 v_flex()
                     .items_center()
                     .gap_2()
-                    .px(px(44.))
-                    .py(px(28.))
+                    .px(theme::scaled(theme::SPACE_3XL))
+                    .py(theme::scaled(theme::SPACE_2XL))
                     .bg(p.card)
                     .border_2()
                     .border_dashed()
                     .border_color(p.primary.opacity(0.65))
-                    .rounded(px(12.))
+                    .rounded(px(theme::RADIUS_LG))
                     .shadow_lg()
                     .child(
                         svg()
@@ -1202,7 +1301,7 @@ impl DataBridge {
             .top_0()
             .left_0()
             .size_full()
-            .bg(gpui::black().opacity(0.35))
+            .bg(p.overlay)
             .on_click(cx.listener(|this, _, _, cx| {
                 if !this.pending_drop.as_ref().is_some_and(|p| p.running) {
                     this.cancel_drop(cx);
@@ -1221,7 +1320,7 @@ impl DataBridge {
             .bg(p.card)
             .border_1()
             .border_color(p.border)
-            .rounded(px(10.))
+            .rounded(px(theme::RADIUS_LG))
             .shadow_lg()
             .overflow_hidden()
             .child(
@@ -1252,8 +1351,8 @@ impl DataBridge {
                         this.child(
                             div()
                                 .px_2()
-                                .py(px(6.))
-                                .rounded(px(4.))
+                                .py(theme::scaled(theme::SPACE_SM))
+                                .rounded(px(theme::RADIUS_XS))
                                 .bg(p.conn_err.opacity(0.1))
                                 .text_size(theme::scaled(theme::TEXT_MD))
                                 .text_color(p.conn_err)
@@ -1323,7 +1422,7 @@ impl DataBridge {
                     .px_2()
                     .gap_2()
                     .items_center()
-                    .rounded(px(4.))
+                    .rounded(px(theme::RADIUS_XS))
                     .cursor_pointer()
                     .text_size(theme::scaled(theme::TEXT_MD))
                     .text_color(if active { p.foreground } else { p.muted_fg })
@@ -1360,7 +1459,7 @@ impl DataBridge {
             .top_0()
             .left_0()
             .size_full()
-            .bg(gpui::black().opacity(0.35))
+            .bg(p.overlay)
             .cursor_pointer()
             .on_click(cx.listener(|this, _, _, cx| {
                 this.show_settings = false;
@@ -1379,7 +1478,7 @@ impl DataBridge {
             .bg(p.card)
             .border_1()
             .border_color(p.border)
-            .rounded(px(10.))
+            .rounded(px(theme::RADIUS_LG))
             .shadow_lg()
             .overflow_hidden()
             .child(
@@ -1502,7 +1601,7 @@ impl DataBridge {
                 ),
         );
         for (group, tokens) in crate::ui::colors::GROUPS {
-            let mut rows = v_flex().gap(px(2.));
+            let mut rows = v_flex().gap(theme::scaled(theme::SPACE_2XS));
             for &token in *tokens {
                 let Some((_, state)) = self.color_pickers.iter().find(|(t, _)| *t == token) else {
                     continue;
@@ -1580,7 +1679,6 @@ impl DataBridge {
         let p = theme::palette(cx);
         let scale = crate::ui::settings::current(cx);
         let dark = cx.theme().is_dark();
-        let lang = Language::current();
 
         let mut scales = v_flex().gap_2();
         for s in UiScale::ALL {
@@ -1609,15 +1707,33 @@ impl DataBridge {
             );
         }
 
-        let mut langs = h_flex().gap_2();
-        for l in Language::ALL {
-            langs = langs.child(
-                settings_option(format!("lang-{}", l.key()), l.label().into(), String::new(), l == lang, &p)
-                    .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
-                        crate::ui::settings::set_language(l, cx);
-                        cx.notify();
-                    })),
-            );
+        // "System" first, then every language; three per row.
+        let choice = crate::ui::settings::language_choice(cx);
+        let options: Vec<(Option<Language>, String, String)> = std::iter::once((
+            None,
+            t!("settings.language_system").into_owned(),
+            Language::system().label().to_string(),
+        ))
+        .chain(Language::ALL.into_iter().map(|l| (Some(l), l.label().to_string(), String::new())))
+        .collect();
+        let mut langs = v_flex().gap_2();
+        for row in options.chunks(3) {
+            let mut line = h_flex().gap_2();
+            for (l, label, hint) in row.iter().cloned() {
+                let id = format!("lang-{}", l.map_or("system", Language::key));
+                line = line.child(
+                    settings_option(id, label, hint, l == choice, &p).on_click(cx.listener(
+                        move |_, _: &ClickEvent, _, cx| {
+                            crate::ui::settings::set_language(l, cx);
+                            cx.notify();
+                        },
+                    )),
+                );
+            }
+            for _ in row.len()..3 {
+                line = line.child(div().flex_1());
+            }
+            langs = langs.child(line);
         }
 
         v_flex()
@@ -1699,7 +1815,7 @@ impl DataBridge {
                     .px_2()
                     .gap_3()
                     .items_center()
-                    .rounded(px(4.))
+                    .rounded(px(theme::RADIUS_XS))
                     .hover(move |st| st.bg(p.accent))
                     .child(
                         v_flex()
@@ -1724,7 +1840,7 @@ impl DataBridge {
                             div()
                                 .flex_none()
                                 .px_1p5()
-                                .rounded(px(3.))
+                                .rounded(px(theme::RADIUS_XS))
                                 .bg(p.accent)
                                 .text_size(theme::scaled(theme::TEXT_XS))
                                 .text_color(p.primary)
@@ -1750,7 +1866,7 @@ impl DataBridge {
                 let mut block = v_flex()
                     .gap_1()
                     .p_2()
-                    .rounded(px(6.))
+                    .rounded(px(theme::RADIUS_SM))
                     .border_1()
                     .border_color(p.conn_err)
                     .text_size(theme::scaled(theme::TEXT_SM))
@@ -1786,7 +1902,7 @@ fn settings_option(id: String, label: String, hint: String, active: bool, p: &th
         .items_center()
         .gap_2()
         .px_3()
-        .rounded(px(6.))
+        .rounded(px(theme::RADIUS_SM))
         .cursor_pointer()
         .border_1()
         .border_color(if active { p.primary } else { p.border })
@@ -1827,7 +1943,7 @@ fn kbd(text: String, p: &theme::Palette) -> gpui::Div {
         .flex_none()
         .px_1p5()
         .py(px(1.))
-        .rounded(px(4.))
+        .rounded(px(theme::RADIUS_XS))
         .border_1()
         .border_color(p.border)
         .bg(p.background)

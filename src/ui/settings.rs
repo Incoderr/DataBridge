@@ -49,21 +49,42 @@ impl UiScale {
 }
 
 /// UI language. The active one is rust-i18n's process-wide locale (shared
-/// with gpui-component's own strings); `Language::current` reads it back.
+/// with gpui-component's own strings), set from `LanguageChoice`. Each has its own file `locales/<key>.yml`; missing keys fall back to `en`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Language {
     En,
     Ru,
+    De,
+    Es,
+    Fr,
+    PtBr,
+    ZhCn,
+    Ja,
 }
 
 impl Language {
-    pub const ALL: [Language; 2] = [Language::En, Language::Ru];
+    pub const ALL: [Language; 8] = [
+        Language::En,
+        Language::Ru,
+        Language::De,
+        Language::Es,
+        Language::Fr,
+        Language::PtBr,
+        Language::ZhCn,
+        Language::Ja,
+    ];
 
-    /// Locale code (`locales/app.yml`, `settings.json`).
+    /// Locale code: the file name in `locales/` and the `settings.json` value.
     pub fn key(self) -> &'static str {
         match self {
             Language::En => "en",
             Language::Ru => "ru",
+            Language::De => "de",
+            Language::Es => "es",
+            Language::Fr => "fr",
+            Language::PtBr => "pt-BR",
+            Language::ZhCn => "zh-CN",
+            Language::Ja => "ja",
         }
     }
 
@@ -72,21 +93,68 @@ impl Language {
         match self {
             Language::En => "English",
             Language::Ru => "Русский",
+            Language::De => "Deutsch",
+            Language::Es => "Español",
+            Language::Fr => "Français",
+            Language::PtBr => "Português (Brasil)",
+            Language::ZhCn => "简体中文",
+            Language::Ja => "日本語",
         }
     }
 
-    pub fn current() -> Language {
-        let loc = rust_i18n::locale();
-        Language::ALL.into_iter().find(|l| l.key() == &*loc).unwrap_or(Language::En)
+    pub fn from_key(key: &str) -> Option<Language> {
+        Language::ALL.into_iter().find(|l| l.key() == key)
+    }
+
+    /// The closest language to a BCP 47 tag from the OS (`ru-RU`,
+    /// `pt_BR.UTF-8`, `zh-Hans-CN`…): matched on the primary subtag.
+    /// Traditional Chinese is not matched — it would read as the wrong
+    /// script — and falls through to the next OS language.
+    pub fn from_os_tag(tag: &str) -> Option<Language> {
+        let tag = tag.split('.').next().unwrap_or("").to_ascii_lowercase().replace('_', "-");
+        let mut parts = tag.split('-');
+        Some(match parts.next()? {
+            "en" => Language::En,
+            "ru" => Language::Ru,
+            "de" => Language::De,
+            "es" => Language::Es,
+            "fr" => Language::Fr,
+            "pt" => Language::PtBr,
+            "ja" => Language::Ja,
+            "zh" => {
+                if parts.any(|p| matches!(p, "hant" | "tw" | "hk" | "mo")) {
+                    return None;
+                }
+                Language::ZhCn
+            }
+            _ => return None,
+        })
+    }
+
+    /// The OS's preferred UI language, in its order of preference;
+    /// English when none of them is translated.
+    pub fn system() -> Language {
+        sys_locale::get_locales()
+            .find_map(|tag| Language::from_os_tag(&tag))
+            .unwrap_or(Language::En)
     }
 }
 
-/// Switch the UI language and repaint every window.
-pub fn set_language(lang: Language, cx: &mut App) {
-    if Language::current() == lang {
+/// The user's language choice: `None` follows the OS (`Language::system`).
+pub struct LanguageChoice(pub Option<Language>);
+impl Global for LanguageChoice {}
+
+pub fn language_choice(cx: &App) -> Option<Language> {
+    cx.try_global::<LanguageChoice>().and_then(|g| g.0)
+}
+
+/// Switch the UI language (`None` = the OS language) and repaint every window.
+pub fn set_language(choice: Option<Language>, cx: &mut App) {
+    if language_choice(cx) == choice {
         return;
     }
-    rust_i18n::set_locale(lang.key());
+    cx.set_global(LanguageChoice(choice));
+    rust_i18n::set_locale(choice.unwrap_or_else(Language::system).key());
     cx.refresh_windows();
     persist(cx);
 }
@@ -130,11 +198,10 @@ pub fn restore(cx: &mut App) -> bool {
         .unwrap_or(UiScale::Normal);
     cx.set_global(UiScaleGlobal(scale));
     cx.set_global(EditorFontSize(s.editor_font.clamp(EDITOR_FONT_MIN, EDITOR_FONT_MAX)));
-    let lang = Language::ALL
-        .into_iter()
-        .find(|l| l.key() == s.language)
-        .unwrap_or(Language::En);
-    rust_i18n::set_locale(lang.key());
+    // "" (or an unknown code) follows the OS language.
+    let choice = Language::from_key(&s.language);
+    cx.set_global(LanguageChoice(choice));
+    rust_i18n::set_locale(choice.unwrap_or_else(Language::system).key());
     cx.set_global(CheckUpdates(s.check_updates));
     crate::ui::colors::restore(&s.colors_dark, &s.colors_light, cx);
     // After gpui-component's init: the keymap captures its bindings.
@@ -166,7 +233,7 @@ pub fn persist(cx: &App) {
         ui_scale: current(cx).key().into(),
         dark: cx.theme().is_dark(),
         editor_font: editor_font_size(cx),
-        language: Language::current().key().into(),
+        language: language_choice(cx).map_or("", Language::key).into(),
         check_updates: check_updates(cx),
         keymap: crate::ui::keymap::preset(cx).key().into(),
         colors_dark: crate::ui::colors::stored(cx).0,
@@ -200,13 +267,19 @@ pub fn bump_editor_font_size(delta: f32, cx: &mut App) {
 
 #[cfg(test)]
 mod tests {
-    /// Both languages are compiled in from locales/app.yml; an unknown
-    /// locale falls back to English.
+    use super::Language;
+
+    /// Every locale file is compiled in; an unknown locale falls back to
+    /// English.
     #[test]
     fn locales_are_embedded() {
         assert_eq!(rust_i18n::t!("settings.title", locale = "ru"), "Настройки");
         assert_eq!(rust_i18n::t!("settings.title", locale = "en"), "Settings");
-        assert_eq!(rust_i18n::t!("settings.title", locale = "de"), "Settings");
+        assert_eq!(rust_i18n::t!("settings.title", locale = "xx"), "Settings");
+        let available = rust_i18n::available_locales!();
+        for l in Language::ALL {
+            assert!(available.iter().any(|a| a == l.key()), "no locales/{}.yml", l.key());
+        }
         assert_eq!(rust_i18n::t!("tree.no_matches", locale = "ru", q = "x"), "Ничего не найдено по «x»");
     }
 
@@ -243,7 +316,7 @@ mod tests {
                     let rest = &src[ix + marker.len()..];
                     let key = &rest[..rest.find('"').unwrap()];
                     seen += 1;
-                    for loc in ["en", "ru"] {
+                    for loc in Language::ALL.map(Language::key) {
                         if rust_i18n::t!(key, locale = loc) == key {
                             missing.push(format!("{loc}: {key} ({})", f.display()));
                         }
@@ -253,5 +326,40 @@ mod tests {
         }
         assert!(seen > 100, "only {seen} keys found — scanner broken?");
         assert!(missing.is_empty(), "untranslated keys:\n{}", missing.join("\n"));
+    }
+
+    /// Every language file has exactly the keys of `en.yml`: a key missing
+    /// in one would silently show English there.
+    #[test]
+    fn every_locale_has_every_key() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("locales");
+        let keys = |code: &str| -> std::collections::BTreeSet<String> {
+            let text = std::fs::read_to_string(dir.join(format!("{code}.yml"))).unwrap();
+            text.lines()
+                .filter(|l| !l.starts_with('#') && !l.starts_with(' ') && l.contains(':'))
+                .map(|l| l[..l.find(':').unwrap()].to_string())
+                .collect()
+        };
+        let reference = keys("en");
+        assert!(reference.len() > 300);
+        for l in Language::ALL {
+            let have = keys(l.key());
+            let missing: Vec<_> = reference.difference(&have).collect();
+            let extra: Vec<_> = have.difference(&reference).collect();
+            assert!(missing.is_empty() && extra.is_empty(), "{}: missing {missing:?}, extra {extra:?}", l.key());
+        }
+    }
+
+    #[test]
+    fn os_tags_map_to_languages() {
+        assert_eq!(Language::from_os_tag("ru-RU"), Some(Language::Ru));
+        assert_eq!(Language::from_os_tag("en_US.UTF-8"), Some(Language::En));
+        assert_eq!(Language::from_os_tag("pt-PT"), Some(Language::PtBr));
+        assert_eq!(Language::from_os_tag("zh-Hans-CN"), Some(Language::ZhCn));
+        assert_eq!(Language::from_os_tag("zh-CN"), Some(Language::ZhCn));
+        assert_eq!(Language::from_os_tag("zh-TW"), None);
+        assert_eq!(Language::from_os_tag("de"), Some(Language::De));
+        assert_eq!(Language::from_os_tag("ko-KR"), None);
+        assert_eq!(Language::from_os_tag(""), None);
     }
 }

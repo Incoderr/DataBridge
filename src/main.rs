@@ -4,7 +4,7 @@
 // Debug builds keep the console for logs (`cargo run`).
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
-// UI strings: `t!("key")` looks up locales/app.yml in the current locale.
+// UI strings: `t!("key")` looks up locales/<locale>.yml (one file per language).
 rust_i18n::i18n!("locales", fallback = "en");
 
 /// Translated UI string as a `SharedString`: `tr!("key")` or

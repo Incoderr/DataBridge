@@ -462,7 +462,7 @@ mod tests {
                     }
                 }
             }
-            for loc in ["en", "ru"] {
+            for loc in crate::ui::settings::Language::ALL.map(crate::ui::settings::Language::key) {
                 let key = c.label_key();
                 assert_ne!(rust_i18n::t!(&key, locale = loc), key, "{loc}: {key} untranslated");
             }

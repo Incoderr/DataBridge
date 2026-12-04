@@ -97,7 +97,8 @@ pub struct AppSettings {
     pub dark: bool,
     /// SQL editor font size in design px.
     pub editor_font: f32,
-    /// UI language: `"en"` or `"ru"`.
+    /// UI language: a locale code (`"en"`, `"ru"`, `"pt-BR"`…), or `""` to
+    /// follow the OS language.
     pub language: String,
     /// Look for a newer GitHub release at startup (`core::update`).
     pub check_updates: bool,
@@ -111,7 +112,7 @@ pub struct AppSettings {
 
 impl Default for AppSettings {
     fn default() -> Self {
-        Self { ui_scale: "normal".into(), dark: true, editor_font: 14.0, language: "en".into(), check_updates: true, keymap: "jetbrains".into(), colors_dark: Default::default(), colors_light: Default::default() }
+        Self { ui_scale: "normal".into(), dark: true, editor_font: 14.0, language: String::new(), check_updates: true, keymap: "jetbrains".into(), colors_dark: Default::default(), colors_light: Default::default() }
     }
 }
 

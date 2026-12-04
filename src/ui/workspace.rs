@@ -30,6 +30,10 @@ use filter::FilterRow;
 
 pub const PAGE: u64 = 50;
 
+/// Rows the table tab's Chart view reads (with the grid's filters and
+/// sort): enough for a meaningful aggregate, small enough for any driver.
+pub const CHART_ROWS: u64 = 5000;
+
 #[derive(Clone)]
 pub enum TabKind {
     /// The paged records grid of a table/view.
@@ -423,8 +427,8 @@ impl TableDelegate for RecordsDelegate {
             .when(c.primary_key, |this| {
                 this.child(
                     div()
-                        .px(px(3.))
-                        .rounded(px(2.))
+                        .px(theme::scaled(theme::SPACE_XS))
+                        .rounded(px(theme::RADIUS_2XS))
                         .text_size(theme::scaled(theme::TEXT_XS))
                         .bg(p.primary.opacity(0.2))
                         .text_color(p.primary)
@@ -592,6 +596,16 @@ pub struct RecordsView {
     doc_list_src: Option<Arc<Vec<DocNode>>>,
     /// The whole-document editor modal, when open.
     doc_editor: Option<DocEditor>,
+    /// Chart view: the table's rows (first `CHART_ROWS`, grid filters and
+    /// sort applied) as a chart — no SQL needed. Loaded when switched on
+    /// and on Reload; `chart_id` is its stale guard.
+    chart_view: bool,
+    chart: Entity<crate::ui::chart::ChartPanel>,
+    chart_id: u64,
+    chart_loading: bool,
+    chart_error: Option<String>,
+    /// Rows the chart was built from and whether the table has more.
+    chart_rows: (usize, bool),
     _obs: Subscription,
 }
 
@@ -670,8 +684,121 @@ impl RecordsView {
             doc_list: gpui::ListState::new(0, gpui::ListAlignment::Top, px(600.)),
             doc_list_src: None,
             doc_editor: None,
+            chart_view: false,
+            chart: cx.new(|_| crate::ui::chart::ChartPanel::new()),
+            chart_id: 0,
+            chart_loading: false,
+            chart_error: None,
+            chart_rows: (0, false),
             _obs: obs,
         }
+    }
+
+    /// Switch the Chart view on (loading its rows) or off.
+    fn show_chart_view(&mut self, on: bool, cx: &mut Context<Self>) {
+        self.chart_view = on;
+        if on {
+            self.load_chart(cx);
+        }
+        cx.notify();
+    }
+
+    /// Fetch up to `CHART_ROWS` rows with the grid's current filters and
+    /// sort and hand them to the chart (stale-guarded by `chart_id`).
+    fn load_chart(&mut self, cx: &mut Context<Self>) {
+        self.chart_id += 1;
+        let id = self.chart_id;
+        self.chart_loading = true;
+        self.chart_error = None;
+        let (rx, fallback_cols) = {
+            let d = self.state.read(cx).delegate();
+            let table = TableRef::of(&self.table);
+            (d.session.fetch_rows(table, d.query.clone(), 0, CHART_ROWS), self.table.columns.clone())
+        };
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let res = rx.await;
+            let _ = this.update(cx, |v, cx| {
+                if v.chart_id != id {
+                    return;
+                }
+                v.chart_loading = false;
+                match res {
+                    Ok(Ok(page)) => {
+                        let more = page.total > page.rows.len() as u64;
+                        v.chart_rows = (page.rows.len(), more);
+                        let cols = page.columns.unwrap_or(fallback_cols);
+                        let rows = Rc::new(page.rows);
+                        v.chart.update(cx, |c, cx| c.set_result(cols, rows, cx));
+                    }
+                    Ok(Err(e)) => v.chart_error = Some(e.message().to_string()),
+                    Err(_) => {}
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// The Chart view: its controls, then the plot (or why there is none).
+    fn render_chart_view(&self, cx: &mut Context<Self>) -> AnyElement {
+        let p = theme::palette(cx);
+        let has_chart = self.chart.read(cx).has_chart();
+        let controls = self.chart.update(cx, |c, cx| c.controls(cx));
+        let (n, more) = self.chart_rows;
+        let note = if self.chart_loading {
+            Some(tr!("ai.chart_loading"))
+        } else if more {
+            Some(tr!("chart.sample", n = group_digits(n as u64)))
+        } else {
+            None
+        };
+        let message = |text: SharedString, color: Hsla| {
+            div()
+                .size_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_size(theme::scaled(theme::TEXT_MD))
+                .text_color(color)
+                .child(text)
+                .into_any_element()
+        };
+        let body = if let Some(e) = self.chart_error.clone() {
+            message(e.into(), p.conn_err)
+        } else if self.chart_loading && n == 0 {
+            message(tr!("ai.chart_loading"), p.muted_fg)
+        } else if n == 0 {
+            message(tr!("chart.nothing"), p.muted_fg)
+        } else if !has_chart {
+            message(tr!("chart.no_numbers"), p.muted_fg)
+        } else {
+            self.chart.clone().into_any_element()
+        };
+        v_flex()
+            .size_full()
+            .child(
+                h_flex()
+                    .h(theme::scaled(theme::TOOLBAR_H))
+                    .flex_none()
+                    .items_center()
+                    .gap_2()
+                    .px_2()
+                    .border_b_1()
+                    .border_color(p.toolbar_border)
+                    .child(controls)
+                    .when_some(note, |t, note| {
+                        t.child(
+                            div()
+                                .flex_none()
+                                .text_size(theme::scaled(theme::TEXT_XS))
+                                .text_color(p.muted_fg)
+                                .child(note),
+                        )
+                    }),
+            )
+            .child(div().flex_1().min_h_0().child(body))
+            .into_any_element()
     }
 
     /// Paint-time callback: the table area reports its laid-out width and the
@@ -690,6 +817,9 @@ impl RecordsView {
 
     pub fn reload(&mut self, cx: &mut Context<Self>) {
         self.state.update(cx, |s, cx| s.delegate_mut().load(cx));
+        if self.chart_view {
+            self.load_chart(cx);
+        }
     }
 
     /// The selected row's full data (from the current page).
@@ -1227,7 +1357,7 @@ impl RecordsView {
                 .overflow_y_scrollbar()
                 .px_4()
                 .py_2()
-                .gap(px(10.))
+                .gap(theme::scaled(theme::SPACE_LG))
                 .children(
                     self.table
                         .columns
@@ -1278,15 +1408,15 @@ impl RecordsView {
                             h_flex()
                                 .id(("f", i))
                                 .items_center()
-                                .gap(px(10.))
+                                .gap(theme::scaled(theme::SPACE_LG))
                                 .child(
                                     v_flex()
                                         .w(theme::scaled(170.))
                                         .flex_none()
-                                        .gap(px(2.))
+                                        .gap(theme::scaled(theme::SPACE_2XS))
                                         .child(
                                             h_flex()
-                                                .gap(px(4.))
+                                                .gap(theme::scaled(theme::SPACE_XS))
                                                 .items_center()
                                                 .child(
                                                     div()
@@ -1299,8 +1429,8 @@ impl RecordsView {
                                                 )
                                                 .when(c.primary_key, |t| t.child(
                                                     div()
-                                                        .px(px(3.))
-                                                        .rounded(px(2.))
+                                                        .px(theme::scaled(theme::SPACE_XS))
+                                                        .rounded(px(theme::RADIUS_2XS))
                                                         .text_size(theme::scaled(theme::TEXT_XS))
                                                         .bg(p.primary.opacity(0.2))
                                                         .text_color(p.primary)
@@ -1370,7 +1500,7 @@ impl RecordsView {
             .top_0()
             .left_0()
             .size_full()
-            .bg(gpui::black().opacity(0.35))
+            .bg(p.overlay)
             .cursor_pointer()
             .when(!saving, |t| {
                 t.on_click(cx.listener(|this, _, _, cx| this.close_editor(cx)))
@@ -1393,7 +1523,7 @@ impl RecordsView {
             .bg(p.card)
             .border_1()
             .border_color(p.border)
-            .rounded(px(10.))
+            .rounded(px(theme::RADIUS_LG))
             .shadow_lg()
             .overflow_hidden()
             // header
@@ -1597,7 +1727,7 @@ fn icon_btn(
         .flex_none()
         .items_center()
         .justify_center()
-        .rounded(px(4.))
+        .rounded(px(theme::RADIUS_XS))
         .when(active_bg.is_some(), |this| this.bg(active_bg.unwrap()))
         .when(enabled, |this| {
             this.cursor_pointer().hover(move |s| s.bg(hover_bg))
@@ -1729,10 +1859,10 @@ impl Render for RecordsView {
                 svg().path("icons/table.svg").size_4().text_color(p.foreground),
                 true,
                 hover,
-                (!cards).then_some(p.accent),
+                (!cards && !self.chart_view).then_some(p.accent),
                 cx.listener(|this, _, _, cx| {
                     this.doc_view = false;
-                    cx.notify();
+                    this.show_chart_view(false, cx);
                 }),
             ))
             // Document stores: the JSON (cards) view.
@@ -1743,13 +1873,29 @@ impl Render for RecordsView {
                     svg().path("icons/braces.svg").size_4().text_color(p.foreground),
                     true,
                     hover,
-                    cards.then_some(p.accent),
+                    (cards && !self.chart_view).then_some(p.accent),
                     cx.listener(|this, _, _, cx| {
                         this.doc_view = true;
-                        cx.notify();
+                        this.show_chart_view(false, cx);
                     }),
                 ))
             })
+            // The rows as a chart (no SQL needed).
+            .child(
+                icon_btn(
+                    "view-chart",
+                    theme::CONTROL_H,
+                    svg()
+                        .path("icons/chart-column.svg")
+                        .size_4()
+                        .text_color(if self.chart_view { p.primary } else { p.foreground }),
+                    true,
+                    hover,
+                    self.chart_view.then_some(p.accent),
+                    cx.listener(|this, _, _, cx| this.show_chart_view(true, cx)),
+                )
+                .tooltip(|_, cx| cx.new(|_| gpui_component::tooltip::Tooltip::new(tr!("chart.title"))).into()),
+            )
             .child(icon_btn(
                 "sql",
                 theme::CONTROL_H,
@@ -1840,7 +1986,7 @@ impl Render for RecordsView {
             .h(theme::scaled(28.))
             .flex_none()
             .items_center()
-            .gap(px(6.))
+            .gap(theme::scaled(theme::SPACE_SM))
             .px_3()
             .border_b_1()
             .border_color(p.toolbar_border)
@@ -1923,15 +2069,15 @@ impl Render for RecordsView {
                                         .w(theme::scaled(260.))
                                         .flex_none()
                                         .items_center()
-                                        .gap(px(6.))
+                                        .gap(theme::scaled(theme::SPACE_SM))
                                         .border_r_1()
                                         .border_color(p.table_border.opacity(0.5))
                                         .pr_2()
                                         .when(c.primary_key, |this| {
                                             this.child(
                                                 div()
-                                                    .px(px(3.))
-                                                    .rounded(px(2.))
+                                                    .px(theme::scaled(theme::SPACE_XS))
+                                                    .rounded(px(theme::RADIUS_2XS))
                                                     .text_size(theme::scaled(theme::TEXT_XS))
                                                     .bg(p.primary.opacity(0.2))
                                                     .text_color(p.primary)
@@ -2077,15 +2223,6 @@ impl Render for RecordsView {
 
         let lower = if rows_on_page > 0 { page * PAGE + 1 } else { 0 };
         let upper = page * PAGE + rows_on_page as u64;
-        let host = if self.conn.host.is_empty() {
-            // URL/SQLite connections may have no host: show the file path.
-            self.conn.database.clone()
-        } else if self.conn.port > 0 {
-            format!("{}:{}", self.conn.host, self.conn.port)
-        } else {
-            self.conn.host.clone()
-        };
-
         let status_bar = h_flex()
             .h(theme::scaled(28.))
             .flex_none()
@@ -2097,9 +2234,6 @@ impl Render for RecordsView {
             .text_color(p.statusbar_fg)
             .border_t_1()
             .border_color(p.toolbar_border)
-            .child(div().text_color(p.conn_ok).child("●"))
-            .child(host)
-            .child("·")
             .child(if loading {
                 tr!("ws.fetching").to_string()
             } else {
@@ -2140,8 +2274,8 @@ impl Render for RecordsView {
             h_flex()
                 .m_2()
                 .px_2()
-                .py(px(8.))
-                .rounded(px(4.))
+                .py(theme::scaled(theme::SPACE_MD))
+                .rounded(px(theme::RADIUS_XS))
                 .border_1()
                 .border_color(p.conn_err.opacity(0.4))
                 .bg(p.conn_err.opacity(0.1))
@@ -2216,10 +2350,11 @@ impl Render for RecordsView {
                     .flex_1()
                     .min_h_0()
                     .relative()
-                    .when(!cards, |t| {
+                    .when(self.chart_view, |t| t.child(self.render_chart_view(cx)))
+                    .when(!self.chart_view && !cards, |t| {
                         t.child(DataTable::new(&self.state).stripe(true).bordered(false).with_size(Size::Large))
                     })
-                    .when(cards, |t| t.child(self.render_doc_cards(cx)))
+                    .when(!self.chart_view && cards, |t| t.child(self.render_doc_cards(cx)))
                     .child(
                         canvas(
                             {
@@ -2246,7 +2381,7 @@ impl Render for RecordsView {
 
 fn sep(p: &theme::Palette) -> gpui::Div {
     div()
-        .mx(px(2.))
+        .mx(theme::scaled(theme::SPACE_2XS))
         .h(theme::scaled(20.))
         .w(px(1.))
         .flex_none()
@@ -2275,7 +2410,7 @@ impl crate::ui::app::DataBridge {
             .child(
                 v_flex()
                     .items_center()
-                    .gap(px(10.))
+                    .gap(theme::scaled(theme::SPACE_LG))
                     .child(
                         div()
                             .text_size(theme::scaled(46.))

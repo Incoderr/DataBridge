@@ -25,10 +25,11 @@ use gpui_component::button::{Button, ButtonCustomVariant, ButtonVariants as _};
 use gpui_component::input::Input;
 use gpui_component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenu, PopupMenuItem};
 use gpui_component::scroll::Scrollbar;
+use gpui_component::skeleton::Skeleton;
 use gpui_component::tooltip::Tooltip;
 use gpui_component::{h_flex, v_flex, v_virtual_list, Icon, IconName, Sizable as _, Size};
 
-use crate::core::model::{group_digits, ConnectionStatus, NodeKind, TableMeta};
+use crate::core::model::{group_digits, NodeKind, TableMeta};
 use crate::ui::app::DataBridge;
 use crate::ui::theme;
 
@@ -44,6 +45,9 @@ const NOTE_GAP: f32 = 4.;
 
 /// Fixed slots keep labels aligned on every level.
 const CHEVRON_W: f32 = 16.;
+/// Right margin of every row: the overlay scrollbar's thumb (gpui-base
+/// `scrollbar.rs`: 4 px inset + 8 px while hovered) sits over this strip.
+const SCROLLBAR_GUTTER: f32 = 12.;
 const ICON_W: f32 = 18.;
 
 fn note_height(lines: usize) -> f32 {
@@ -59,7 +63,7 @@ pub enum TreeRow {
     /// Tables / Views / Routines of a schema.
     Group { label: SharedString, count: usize, node_id: String, open: bool },
     /// Table / view / routine — opens a records tab. `open` is `None` when
-    /// its columns are not known (routines, unopened Mongo collections);
+    /// it has no columns to show (routines; a collection read empty);
     /// `sql`: the store speaks SQL.
     Leaf { meta: Arc<TableMeta>, schema: String, selected: bool, open: Option<bool>, sql: bool },
     /// A column of an expanded table.
@@ -67,6 +71,9 @@ pub enum TreeRow {
     /// Empty-state / no-match note. Lines render single-line truncated at
     /// a fixed line height, so the height is exactly `note_height(len)`.
     Note { lines: Vec<String> },
+    /// Placeholder while the first schema load runs: an indented bar of
+    /// `width` (a fraction of the row).
+    Skeleton { depth: usize, width: f32 },
 }
 
 impl TreeRow {
@@ -74,7 +81,9 @@ impl TreeRow {
     /// known up-front — that is what makes the list virtualizable.
     fn height(&self) -> f32 {
         match self {
-            Self::Schema { .. } | Self::Group { .. } | Self::Leaf { .. } => theme::ROW_H,
+            Self::Schema { .. } | Self::Group { .. } | Self::Leaf { .. } | Self::Skeleton { .. } => {
+                theme::ROW_H
+            }
             Self::Column { .. } => theme::ROW_DENSE_H,
             Self::Note { lines } => note_height(lines.len()),
         }
@@ -82,7 +91,7 @@ impl TreeRow {
 }
 
 /// The `expanded` id of a table's column list.
-fn leaf_id(schema: &str, name: &str) -> String {
+pub fn leaf_id(schema: &str, name: &str) -> String {
     format!("t:{schema}:{name}")
 }
 
@@ -291,20 +300,27 @@ impl DataBridge {
     /// filter. Pure data — cheap to rebuild every frame; only the
     /// on-screen slice is ever turned into elements.
     fn visible_tree_rows(&self, selected: &SelectedPath) -> Vec<TreeRow> {
-        let conn = self
-            .active_conn
-            .as_ref()
-            .expect("render_nav_tree requires an active connection");
         let mut rows: Vec<TreeRow> = Vec::new();
 
+        if self.schemas_loading {
+            // The shape of a typical tree: schema, its group, a few tables.
+            const SHAPE: [(usize, f32); 9] = [
+                (0, 0.45),
+                (1, 0.35),
+                (2, 0.6),
+                (2, 0.5),
+                (2, 0.7),
+                (2, 0.45),
+                (2, 0.55),
+                (1, 0.3),
+                (2, 0.5),
+            ];
+            rows.extend(SHAPE.iter().map(|&(depth, width)| TreeRow::Skeleton { depth, width }));
+            return rows;
+        }
         if self.schemas.is_empty() {
-            let hint = match conn.status {
-                ConnectionStatus::Error => tr!("tree.last_failed"),
-                ConnectionStatus::Disconnected => tr!("tree.not_open"),
-                _ => tr!("tree.refresh_hint"),
-            };
             rows.push(TreeRow::Note {
-                lines: vec![tr!("tree.empty").into(), hint.into()],
+                lines: vec![tr!("tree.no_objects").into()],
             });
             return rows;
         }
@@ -313,6 +329,7 @@ impl DataBridge {
         let matches = |label: &str| q.is_empty() || label.to_lowercase().contains(&q);
         let can_create = self.can_create_tables();
         let expanded = &self.expanded;
+        let probed = &self.probed;
 
         for sch in &self.schemas {
             let filtered = |list: &[Arc<TableMeta>]| -> Vec<Arc<TableMeta>> {
@@ -359,8 +376,18 @@ impl DataBridge {
                     continue;
                 }
                 for meta in objects {
-                    let open = (!meta.columns.is_empty())
-                        .then(|| expanded.contains(&leaf_id(&sch.name, &meta.name)));
+                    // Tables and views always offer their columns: unknown
+                    // ones (MongoDB collections not opened yet) are read on
+                    // expand. Routines, and leaves a read found no columns
+                    // for, have nothing to expand.
+                    let id = leaf_id(&sch.name, &meta.name);
+                    let expandable = if meta.columns.is_empty() {
+                        !matches!(meta.kind, NodeKind::Function | NodeKind::Procedure)
+                            && !probed.contains(&id)
+                    } else {
+                        true
+                    };
+                    let open = expandable.then(|| expanded.contains(&id));
                     rows.push(TreeRow::Leaf {
                         meta: meta.clone(),
                         schema: sch.name.clone(),
@@ -403,7 +430,29 @@ fn render_tree_row(row: &TreeRow, p: &theme::Palette, cx: &mut Context<DataBridg
         }
         TreeRow::Column { meta, schema, ix } => column_row(meta, schema, *ix, p, cx),
         TreeRow::Note { lines } => note_row(lines, p).into_any_element(),
+        TreeRow::Skeleton { depth, width } => skeleton_row(*depth, *width),
     }
+}
+
+/// A loading placeholder laid out like a row (same inset and indent);
+/// the kit's `Skeleton` paints with the palette's `skeleton` token.
+fn skeleton_row(depth: usize, width: f32) -> AnyElement {
+    div()
+        .h(theme::scaled(theme::ROW_H))
+        .ml(theme::scaled(theme::SPACE_XS))
+        .mr(px(SCROLLBAR_GUTTER))
+        .pl(theme::scaled(theme::SPACE_XS + depth as f32 * theme::INDENT))
+        .pr(theme::scaled(theme::SPACE_SM))
+        .flex()
+        .items_center()
+        .gap(theme::scaled(theme::SPACE_SM))
+        .child(Skeleton::new().size_4().flex_none().rounded(px(theme::RADIUS_SM)))
+        .child(
+            div()
+                .flex_1()
+                .child(Skeleton::new().h_3().w(relative(width)).rounded(px(theme::RADIUS_SM))),
+        )
+        .into_any_element()
 }
 
 /// What every row shares: height, inset from the island's edge, indent with
@@ -416,7 +465,10 @@ fn row_base(id: String, depth: usize, h: f32, hover: Hsla, p: &theme::Palette) -
         .group(group)
         .relative()
         .h(theme::scaled(h))
-        .mx(theme::scaled(theme::SPACE_XS))
+        .ml(theme::scaled(theme::SPACE_XS))
+        // Clear the overlay scrollbar's thumb so it never covers counts
+        // and the "⋮" at the row's right edge.
+        .mr(px(SCROLLBAR_GUTTER))
         .pl(theme::scaled(theme::SPACE_XS + depth as f32 * theme::INDENT))
         .pr(theme::scaled(theme::SPACE_SM))
         .flex()
@@ -599,6 +651,7 @@ fn leaf_row(
     let dropdown = menu.clone();
     let node = (schema.to_string(), meta.clone());
     let toggle = id.clone();
+    let probe = meta.clone();
 
     let hover = if selected { selection } else { p.tree_hover };
     row_base(id.clone(), 2, theme::ROW_H, hover, p)
@@ -611,6 +664,9 @@ fn leaf_row(
                     .on_click(cx.listener(move |this, _, window, cx| {
                         cx.stop_propagation();
                         this.toggle_node(&toggle, window, cx);
+                        if this.expanded.contains(&toggle) {
+                            this.probe_columns(probe.clone(), cx);
+                        }
                     }))
                     .child(chevron(open, sub)),
             )

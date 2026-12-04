@@ -36,6 +36,12 @@ use gpui_component::{h_flex, v_flex};
 const NODE_W: f32 = 224.0;
 const HEADER_H: f32 = 30.0;
 const ROW_H: f32 = 22.0;
+/// Card typography at zoom 1. The canvas zooms on its own (`px(.. * z)`),
+/// so these are the one place text bypasses `theme::scaled(TEXT_*)`.
+const TEXT_TITLE: f32 = 11.0;
+const TEXT_COLUMN: f32 = 10.0;
+const TEXT_TYPE: f32 = 8.5;
+const TEXT_BADGE: f32 = 8.0;
 
 enum Drag {
     None,
@@ -291,8 +297,8 @@ impl SchemaDiagram {
                         cx.notify();
                     }))
                     .items_center()
-                    .gap(px(4. * z))
-                    .px(px(8. * z))
+                    .gap(px(theme::SPACE_XS * z))
+                    .px(px(theme::SPACE_MD * z))
                     .h(px(ROW_H * z))
                     .flex_none()
                     .child(
@@ -300,7 +306,7 @@ impl SchemaDiagram {
                             .flex_1()
                             .min_w_0()
                             .truncate()
-                            .text_size(px(10. * z))
+                            .text_size(px(TEXT_COLUMN * z))
                             .text_color(p.foreground.opacity(0.85))
                             .child(c.name.clone()),
                     )
@@ -311,7 +317,7 @@ impl SchemaDiagram {
                     .child(
                         div()
                             .flex_none()
-                            .text_size(px(8.5 * z))
+                            .text_size(px(TEXT_TYPE * z))
                             .font_family(theme::MONO_FONT)
                             .text_color(type_color)
                             .child(c.type_.clone()),
@@ -329,7 +335,7 @@ impl SchemaDiagram {
             .left(px(x * z + self.pan.0))
             .top(px(y * z + self.pan.1))
             .w(px(NODE_W * z))
-            .rounded(px(8. * z))
+            .rounded(px(theme::RADIUS_MD * z))
             .border_1()
             .border_color(if focused { p.primary } else { p.border })
             .bg(p.card)
@@ -362,8 +368,8 @@ impl SchemaDiagram {
             .child(
                 h_flex()
                     .items_center()
-                    .gap(px(4. * z))
-                    .px(px(8. * z))
+                    .gap(px(theme::SPACE_XS * z))
+                    .px(px(theme::SPACE_MD * z))
                     .h(px(HEADER_H * z))
                     .flex_none()
                     .bg(p.toolbar)
@@ -382,7 +388,7 @@ impl SchemaDiagram {
                     )
                     .child(
                         div()
-                            .text_size(px(11. * z))
+                            .text_size(px(TEXT_TITLE * z))
                             .font_weight(FontWeight::SEMIBOLD)
                             .min_w_0()
                             .truncate()
@@ -396,9 +402,9 @@ impl SchemaDiagram {
 
 fn badge(label: &str, color: Hsla, z: f32) -> gpui::Div {
     div()
-        .px(px(2.5 * z))
-        .rounded(px(3. * z))
-        .text_size(px(8. * z))
+        .px(px(theme::SPACE_2XS * z))
+        .rounded(px(theme::RADIUS_2XS * z))
+        .text_size(px(TEXT_BADGE * z))
         .flex_none()
         .bg(color.opacity(0.15))
         .text_color(color)
@@ -420,7 +426,7 @@ fn canvas_btn(
         .flex_none()
         .items_center()
         .justify_center()
-        .rounded(px(4.))
+        .rounded(px(theme::RADIUS_XS))
         .cursor_pointer()
         .hover(move |s| s.bg(hover))
         .child(Icon::new(icon).size_4())

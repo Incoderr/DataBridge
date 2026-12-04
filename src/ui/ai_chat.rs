@@ -11,11 +11,27 @@
 //!   `ai::MAX_AUTO_STEPS` rounds. `ai::needs_confirmation` statements
 //!   (DROP, TRUNCATE, UPDATE/DELETE without WHERE) always wait for Run.
 //!
+//! The assistant can also *show* things (`ai::Block`):
+//! - ```` ```chart <kind> x=… y=… ```` blocks draw their query as a chart
+//!   right in the transcript. A finished answer builds its charts at
+//!   once when the query is `ai::is_read_only` (both modes — reading is
+//!   what a chart is); anything else, and charts of a reopened
+//!   conversation, wait for "Build chart". "Open in tab" puts the query
+//!   into a SQL tab that runs it and shows the same chart. Rows stay
+//!   on screen; they never go back to the model. Slots are keyed by
+//!   (entry, block) and stale-guarded by `chart_gen`.
+//! - ```` ```open ```` blocks (`table <schema>.<name>`, `diagram <schema>`)
+//!   open those workspace tabs when the answer finishes; the chips
+//!   stay in the transcript to reopen them.
+//!
 //! Conversations persist in `ai_history.json` (history list in the
 //! header). Enter sends, Shift+Enter inserts a newline (chat convention). Streaming and
 //! execution are stale-guarded by `send_id` (same pattern as
 //! `RecordsDelegate::load`); Stop bumps it and drops the stream task,
 //! which cancels the HTTP request.
+
+use std::collections::HashMap;
+use std::rc::Rc;
 
 use gpui::prelude::*;
 use gpui::{
@@ -24,19 +40,26 @@ use gpui::{
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
+use gpui_component::select::{SearchableVec, Select, SelectEvent, SelectState};
 use gpui_component::{Disableable, Icon, IconName, Sizable, h_flex, v_flex};
 
-use crate::core::session::CancelToken;
 use crate::core::ai::{
-    self, AiConfig, AiEvent, AiMode, AiSettings, ChatMessage, Conversation, Entry, PRESETS,
-    Provider, Role, segments,
+    self, AiConfig, AiEvent, AiMode, AiSettings, Block, ChatMessage, Conversation, Entry,
+    OpenTarget, PRESETS, Provider, Role,
 };
+use crate::core::chart::{self, ChartData, ChartRequest, ChartSpec};
+use crate::core::session::CancelToken;
 
-/// Model chips shown at once; the Model field filters the rest.
-const MODEL_CHIPS: usize = 30;
 use crate::ui::app::DataBridge;
 use crate::ui::query::RESULT_LIMIT;
 use crate::ui::theme;
+
+/// A ```` ```chart ```` block's state in the transcript.
+enum ChartSlot {
+    Loading,
+    Ready { spec: ChartSpec, data: Rc<ChartData>, key: u64 },
+    Failed(String),
+}
 
 pub struct AiChatView {
     app: WeakEntity<DataBridge>,
@@ -60,6 +83,11 @@ pub struct AiChatView {
     exec_cancel: Option<CancelToken>,
     /// Auto rounds since the user's last message.
     auto_steps: usize,
+    /// Charts of the transcript by (entry, block) index.
+    charts: HashMap<(usize, usize), ChartSlot>,
+    /// Stale guard of chart queries: bumped whenever the transcript is
+    /// replaced or truncated (the indexes would point elsewhere).
+    chart_gen: u64,
     error: Option<String>,
     notice: Option<String>,
     // settings
@@ -73,6 +101,12 @@ pub struct AiChatView {
     models: Vec<String>,
     models_loading: bool,
     models_gen: u64,
+    /// The server's models: a searchable dropdown instead of one button
+    /// per model (OpenRouter lists 400+). The Model field stays for ids
+    /// the server does not list (under "Advanced").
+    model_select: Entity<SelectState<SearchableVec<String>>>,
+    /// Name, server URL and the raw model id are shown.
+    show_advanced: bool,
     _subs: Vec<Subscription>,
 }
 
@@ -84,10 +118,6 @@ fn is_ddl(sql: &str) -> bool {
     crate::core::model::changes_schema(sql)
 }
 
-/// A small muted note (used inside chip rows).
-fn label_owned(s: String, color: Hsla) -> gpui::Div {
-    div().text_size(theme::scaled(theme::TEXT_XS)).text_color(color).child(s)
-}
 
 /// At most `n` lines of `s`, with a marker when something was cut.
 fn clip_lines(s: &str, n: usize) -> String {
@@ -131,11 +161,12 @@ impl AiChatView {
         let base_url = field(&cfg.base_url, "https://…/v1", false, window, cx);
         let model = field(&cfg.model, &tr!("ai.model_ph"), false, window, cx);
         let api_key = field(&cfg.api_key, &tr!("ai.key_ph"), true, window, cx);
-        // The model chips filter by the Model field: repaint as it changes.
-        let model_sub = cx.subscribe(&model, |_, _, ev: &InputEvent, cx| {
-            if matches!(ev, InputEvent::Change) {
-                cx.notify();
-            }
+        let model_select =
+            cx.new(|cx| SelectState::new(SearchableVec::new(Vec::<String>::new()), None, window, cx).searchable(true));
+        // Picking a model applies it at once (no Save needed).
+        let model_sub = cx.subscribe_in(&model_select, window, |this, _, ev: &SelectEvent<SearchableVec<String>>, window, cx| {
+            let SelectEvent::Confirm(Some(m)) = ev else { return };
+            this.pick_model(m.clone(), window, cx);
         });
 
         // Enter (and Ctrl+Enter) send; Shift+Enter is a newline, which the
@@ -165,6 +196,8 @@ impl AiChatView {
             exec_cancel: None,
             task: None,
             auto_steps: 0,
+            charts: HashMap::new(),
+            chart_gen: 0,
             error: None,
             notice: None,
             show_settings,
@@ -176,6 +209,8 @@ impl AiChatView {
             models: Vec::new(),
             models_loading: false,
             models_gen: 0,
+            model_select,
+            show_advanced: false,
             _subs: vec![send_sub, model_sub],
         }
     }
@@ -212,6 +247,30 @@ impl AiChatView {
         self.cfg = self.settings.config();
     }
 
+    /// Open / close the settings; opening loads the model list when the
+    /// provider is set up and it is not loaded yet.
+    fn toggle_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.show_settings = !self.show_settings;
+        if self.show_settings {
+            self.ensure_models(window, cx);
+        }
+        cx.notify();
+    }
+
+    /// Load the model list unless it is loaded / loading, or the provider
+    /// cannot answer yet (no URL, or a hosted service without its key).
+    fn ensure_models(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.models.is_empty() || self.models_loading {
+            return;
+        }
+        let form = self.read_settings(cx);
+        let needs_key = PRESETS.iter().any(|p| p.needs_key && p.base_url == form.base_url);
+        if form.base_url.is_empty() || (needs_key && form.api_key.is_empty()) {
+            return;
+        }
+        self.fetch_models(window, cx);
+    }
+
     fn save_settings(&mut self, cx: &mut Context<Self>) {
         self.commit_inputs(cx);
         self.show_settings = false;
@@ -236,6 +295,8 @@ impl AiChatView {
         self.models.clear();
         self.models_gen += 1;
         self.models_loading = false;
+        self.model_select
+            .update(cx, |s, cx| s.set_items(SearchableVec::new(Vec::<String>::new()), window, cx));
         self.error = None;
         cx.notify();
     }
@@ -249,6 +310,7 @@ impl AiChatView {
         ai::save_settings(&self.settings);
         self.cfg = self.settings.config();
         self.load_inputs(window, cx);
+        self.ensure_models(window, cx);
     }
 
     fn add_provider(&mut self, preset: usize, window: &mut Window, cx: &mut Context<Self>) {
@@ -264,7 +326,10 @@ impl AiChatView {
         if preset.needs_key {
             self.notice = Some(tr!("ai.paste_key", name = preset.name).to_string());
         } else if !preset.base_url.is_empty() {
-            self.notice = Some(tr!("ai.press_list").into());
+            self.ensure_models(window, cx);
+        } else {
+            // Custom: the URL is the first thing to fill in.
+            self.show_advanced = true;
         }
     }
 
@@ -295,20 +360,27 @@ impl AiChatView {
         let rx = ai::list_models(self.read_settings(cx));
         cx.spawn_in(window, async move |this, cx| {
             let res = rx.await;
-            let _ = this.update(cx, |v, cx| {
-                if v.models_gen != id {
-                    return;
-                }
-                v.models_loading = false;
-                match res {
-                    Ok(Ok(list)) if list.is_empty() => {
-                        v.error = Some(tr!("ai.no_models").into())
+            let _ = cx.update(|window, cx| {
+                let _ = this.update(cx, |v, cx| {
+                    if v.models_gen != id {
+                        return;
                     }
-                    Ok(Ok(list)) => v.models = list,
-                    Ok(Err(e)) => v.error = Some(e.message().to_string()),
-                    Err(_) => v.error = Some(tr!("ai.cancelled").into()),
-                }
-                cx.notify();
+                    v.models_loading = false;
+                    match res {
+                        Ok(Ok(list)) if list.is_empty() => v.error = Some(tr!("ai.no_models").into()),
+                        Ok(Ok(list)) => {
+                            let current = v.model.read(cx).value().trim().to_string();
+                            v.model_select.update(cx, |s, cx| {
+                                s.set_items(SearchableVec::new(list.clone()), window, cx);
+                                s.set_selected_value(&current, window, cx);
+                            });
+                            v.models = list;
+                        }
+                        Ok(Err(e)) => v.error = Some(e.message().to_string()),
+                        Err(_) => v.error = Some(tr!("ai.cancelled").into()),
+                    }
+                    cx.notify();
+                });
             });
         })
         .detach();
@@ -316,6 +388,8 @@ impl AiChatView {
 
     fn pick_model(&mut self, m: String, window: &mut Window, cx: &mut Context<Self>) {
         self.model.update(cx, |s, cx| s.set_value(m, window, cx));
+        self.commit_inputs(cx);
+        self.error = None;
         cx.notify();
     }
 
@@ -340,6 +414,7 @@ impl AiChatView {
         self.persist();
         self.conv_id = new_id();
         self.entries.clear();
+        self.reset_charts();
         self.error = None;
         self.notice = None;
         self.show_history = false;
@@ -353,6 +428,7 @@ impl AiChatView {
             self.conv_id = c.id.clone();
             self.entries = c.entries.clone();
         }
+        self.reset_charts();
         self.error = None;
         self.notice = None;
         self.show_history = false;
@@ -367,6 +443,7 @@ impl AiChatView {
             self.stop(cx);
             self.conv_id = new_id();
             self.entries.clear();
+            self.reset_charts();
         }
         cx.notify();
     }
@@ -488,6 +565,7 @@ impl AiChatView {
     fn finish_answer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.streaming = false;
         self.persist();
+        self.show_blocks(window, cx);
         if self.cfg.mode != AiMode::Auto {
             return;
         }
@@ -625,6 +703,7 @@ impl AiChatView {
             return;
         };
         self.entries.truncate(last_user + 1);
+        self.reset_charts();
         self.auto_steps = 0;
         self.notice = None;
         self.error = None;
@@ -647,6 +726,7 @@ impl AiChatView {
         };
         if let Entry::User { text } = self.entries[ix].clone() {
             self.entries.truncate(ix);
+            self.reset_charts();
             self.persist();
             self.input.update(cx, |s, cx| s.set_value(text, window, cx));
             cx.notify();
@@ -655,6 +735,116 @@ impl AiChatView {
 
     fn open_sql(&mut self, sql: String, window: &mut Window, cx: &mut Context<Self>) {
         let _ = self.app.update(cx, |a, cx| a.open_query_tab_seeded(sql, window, cx));
+    }
+
+    // ---------------- charts and tabs ----------------
+
+    fn reset_charts(&mut self) {
+        self.charts.clear();
+        self.chart_gen += 1;
+    }
+
+    /// The answer just finished: build its read-only charts and open the
+    /// tabs it asked for.
+    fn show_blocks(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(mi) = self.entries.len().checked_sub(1) else { return };
+        let Some(Entry::Assistant { text }) = self.entries.last() else { return };
+        let mut missing = Vec::new();
+        for (si, block) in ai::blocks(text).into_iter().enumerate() {
+            match block {
+                Block::Chart { req, sql } if ai::is_read_only(&sql) => {
+                    self.load_chart(mi, si, req, sql, window, cx)
+                }
+                Block::Open(targets) => {
+                    for t in targets {
+                        if !self.open_target(&t, window, cx) {
+                            missing.push(target_name(&t));
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        if !missing.is_empty() {
+            self.notice = Some(tr!("ai.open_missing", name = missing.join(", ")).to_string());
+        }
+    }
+
+    /// Run a chart block's query and draw it into slot (`mi`, `si`).
+    fn load_chart(
+        &mut self,
+        mi: usize,
+        si: usize,
+        req: ChartRequest,
+        sql: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let session = self.app.read_with(cx, |a, _| a.session.clone()).ok().flatten();
+        let Some(session) = session else {
+            self.charts.insert((mi, si), ChartSlot::Failed(tr!("ai.connect_first").into()));
+            cx.notify();
+            return;
+        };
+        self.charts.insert((mi, si), ChartSlot::Loading);
+        let generation = self.chart_gen;
+        cx.notify();
+        let rx = session.execute(sql, RESULT_LIMIT, CancelToken::new());
+        cx.spawn_in(window, async move |this, cx| {
+            let res = rx.await;
+            let _ = this.update(cx, |v, cx| {
+                if v.chart_gen != generation {
+                    return;
+                }
+                let slot = match res {
+                    Ok(Ok(page)) if page.rows.is_empty() => ChartSlot::Failed(tr!("chart.nothing").into()),
+                    // One text cell: a server (or demo mode) notice — show it.
+                    Ok(Ok(page)) if page.rows.len() == 1 && page.columns.len() == 1 => {
+                        ChartSlot::Failed(page.rows[0][0].display())
+                    }
+                    Ok(Ok(page)) => {
+                        let built = req.resolve(&page.columns, &page.rows).map(|spec| {
+                            let data = chart::build(&spec, &page.columns, &page.rows, &tr!("chart.other"));
+                            (spec, data)
+                        });
+                        match built {
+                            Some((spec, data)) if !data.is_empty() => ChartSlot::Ready {
+                                spec,
+                                data: Rc::new(data),
+                                key: generation * 1000 + (mi * 50 + si) as u64,
+                            },
+                            _ => ChartSlot::Failed(tr!("chart.no_numbers").into()),
+                        }
+                    }
+                    Ok(Err(e)) => ChartSlot::Failed(e.message().to_string()),
+                    Err(_) => ChartSlot::Failed(tr!("ai.cancelled").into()),
+                };
+                v.charts.insert((mi, si), slot);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn open_target(&mut self, t: &OpenTarget, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        self.app.update(cx, |a, cx| a.open_ai_target(t, window, cx)).unwrap_or(false)
+    }
+
+    fn open_chart_tab(&mut self, sql: String, req: ChartRequest, window: &mut Window, cx: &mut Context<Self>) {
+        let _ = self.app.update(cx, |a, cx| a.open_chart_tab(sql, req, window, cx));
+    }
+}
+
+/// How an ```` ```open ```` line reads on its chip / in "not found".
+fn target_name(t: &OpenTarget) -> String {
+    match t {
+        OpenTarget::Table { schema: Some(s), name } => format!("{s}.{name}"),
+        OpenTarget::Table { schema: None, name } => name.clone(),
+        OpenTarget::Diagram { schema } => format!(
+            "{} · {}",
+            schema.as_deref().unwrap_or("…"),
+            tr!("app.tab_diagram")
+        ),
     }
 }
 
@@ -719,10 +909,7 @@ impl Render for AiChatView {
                 cx.listener(|this, _, _, cx| this.new_chat(cx)),
             ))
             .child(icon_btn("ai-settings", IconName::Settings, tr!("ai.model_settings")).on_click(
-                cx.listener(|this, _, _, cx| {
-                    this.show_settings = !this.show_settings;
-                    cx.notify();
-                }),
+                cx.listener(|this, _, window, cx| this.toggle_settings(window, cx)),
             ));
 
         let settings = self.show_settings.then(|| self.render_settings(cx));
@@ -762,9 +949,9 @@ impl Render for AiChatView {
                     .gap_2()
             .child(
                 h_flex()
-                    .gap(px(2.))
-                    .p(px(2.))
-                    .rounded(px(5.))
+                    .gap(theme::scaled(theme::SPACE_2XS))
+                    .p(theme::scaled(theme::SPACE_2XS))
+                    .rounded(px(theme::RADIUS_SM))
                     .bg(p.background)
                     .child(
                         mode_btn("ai-manual", tr!("ai.manual"), !auto)
@@ -818,6 +1005,168 @@ impl Render for AiChatView {
 }
 
 impl AiChatView {
+    /// A ```` ```chart ```` block: the chart (or its state), its query and
+    /// Copy / Open in tab / Build chart.
+    #[allow(clippy::too_many_arguments)]
+    fn render_chart_block(
+        &self,
+        mi: usize,
+        si: usize,
+        req: ChartRequest,
+        sql: String,
+        connected: bool,
+        pending: bool,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        let p = theme::palette(cx);
+        let slot = self.charts.get(&(mi, si));
+        let kind = match slot {
+            Some(ChartSlot::Ready { spec, .. }) => Some(spec.kind),
+            _ => req.kind,
+        };
+        let title: SharedString = req.title.clone().map(Into::into).unwrap_or_else(|| tr!("chart.title"));
+        let note = |s: SharedString, color: Hsla| {
+            div()
+                .px_2()
+                .py(theme::scaled(theme::SPACE_SM))
+                .text_size(theme::scaled(theme::TEXT_SM))
+                .text_color(color)
+                .child(s)
+        };
+        let body = match slot {
+            Some(ChartSlot::Ready { spec, data, key }) => {
+                let chart = crate::ui::chart::chart_element(data, spec, *key, cx);
+                let legend = (!spec.kind.single_series() && data.series.len() > 1)
+                    .then(|| div().px_2().child(crate::ui::chart::legend(data, cx)));
+                v_flex()
+                    .child(div().h(px(220.)).w_full().child(chart))
+                    .children(legend)
+                    .into_any_element()
+            }
+            Some(ChartSlot::Loading) => note(tr!("ai.chart_loading"), p.muted_fg).into_any_element(),
+            Some(ChartSlot::Failed(e)) => note(e.clone().into(), p.conn_err).into_any_element(),
+            None if pending => note(tr!("ai.chart_loading"), p.muted_fg).into_any_element(),
+            None => note(tr!("ai.chart_hint"), p.muted_fg).into_any_element(),
+        };
+        let (copy_sql, tab_sql, build_sql) = (sql.clone(), sql.clone(), sql.clone());
+        let (tab_req, build_req) = (req.clone(), req);
+        let ready = matches!(slot, Some(ChartSlot::Ready { .. }));
+        let loading = matches!(slot, Some(ChartSlot::Loading)) || pending;
+        v_flex()
+            .rounded(px(theme::RADIUS_XS))
+            .border_1()
+            .border_color(p.border)
+            .bg(p.background)
+            .child(
+                h_flex()
+                    .gap_2()
+                    .px_2()
+                    .pt_1()
+                    .items_center()
+                    .child(
+                        gpui::svg()
+                            .path(crate::ui::chart::kind_icon(kind.unwrap_or(chart::ChartKind::Bar)))
+                            .size_4()
+                            .flex_none()
+                            .text_color(p.primary),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_size(theme::scaled(theme::TEXT_MD))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(title),
+                    ),
+            )
+            .child(body)
+            .child(
+                div()
+                    .px_2()
+                    .font_family(theme::MONO_FONT)
+                    .text_size(theme::scaled(theme::TEXT_XS))
+                    .text_color(p.muted_fg)
+                    .child(clip_lines(&sql, 3)),
+            )
+            .child(
+                h_flex()
+                    .gap_1()
+                    .px_1()
+                    .py_1()
+                    .justify_end()
+                    .child(
+                        Button::new(SharedString::from(format!("ai-chart-copy-{mi}-{si}")))
+                            .ghost()
+                            .icon(Icon::new(IconName::Copy))
+                            .tooltip(tr!("ai.copy"))
+                            .on_click(move |_, _, cx| {
+                                cx.write_to_clipboard(ClipboardItem::new_string(copy_sql.clone()))
+                            }),
+                    )
+                    .child(
+                        Button::new(SharedString::from(format!("ai-chart-tab-{mi}-{si}")))
+                            .outline()
+                            .icon(Icon::new(IconName::ExternalLink))
+                            .label(tr!("ai.open_tab"))
+                            .disabled(!connected || pending)
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.open_chart_tab(tab_sql.clone(), tab_req.clone(), window, cx)
+                            })),
+                    )
+                    .child(
+                        Button::new(SharedString::from(format!("ai-chart-build-{mi}-{si}")))
+                            .primary()
+                            .label(if ready { tr!("ai.chart_rebuild") } else { tr!("ai.chart_build") })
+                            .disabled(!connected || loading)
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.load_chart(mi, si, build_req.clone(), build_sql.clone(), window, cx)
+                            })),
+                    ),
+            )
+            .into_any_element()
+    }
+
+    /// An ```` ```open ```` block: one chip per tab (click reopens it).
+    fn render_open_block(
+        &self,
+        mi: usize,
+        si: usize,
+        targets: Vec<OpenTarget>,
+        connected: bool,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        let p = theme::palette(cx);
+        let mut row = h_flex().flex_wrap().gap_1().items_center().child(
+            div()
+                .text_size(theme::scaled(theme::TEXT_XS))
+                .text_color(p.muted_fg)
+                .child(tr!("ai.opened")),
+        );
+        for (ti, t) in targets.into_iter().enumerate() {
+            let icon = match t {
+                OpenTarget::Table { .. } => "icons/table.svg",
+                OpenTarget::Diagram { .. } => "icons/schema.svg",
+            };
+            row = row.child(
+                Button::new(SharedString::from(format!("ai-open-tab-{mi}-{si}-{ti}")))
+                    .small()
+                    .outline()
+                    .child(gpui::svg().path(icon).size_4().flex_none().text_color(p.primary))
+                    .label(target_name(&t))
+                    .disabled(!connected)
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        if !this.open_target(&t, window, cx) {
+                            this.notice = Some(tr!("ai.open_missing", name = target_name(&t)).to_string());
+                            cx.notify();
+                        }
+                    })),
+            );
+        }
+        row.into_any_element()
+    }
+
     fn render_settings(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
         let p = theme::palette(cx);
         let label = |s: SharedString| {
@@ -864,36 +1213,6 @@ impl AiChatView {
             v_flex().gap_1().child(label(tr!("ai.add_provider"))).child(row)
         });
 
-        let filter = self.model.read(cx).value().to_string();
-        let shown = ai::filter_models(&self.models, &filter);
-        // A model already typed in full still shows the whole list.
-        let shown = if shown.len() == 1 && *shown[0] == filter.trim() {
-            self.models.iter().collect()
-        } else {
-            shown
-        };
-        let mut chips = h_flex().flex_wrap().gap_1();
-        for (i, m) in shown.iter().take(MODEL_CHIPS).enumerate() {
-            let m = (*m).clone();
-            chips = chips.child(
-                Button::new(("ai-model", i))
-                    .small()
-                    .outline()
-                    .label(m.clone())
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.pick_model(m.clone(), window, cx)
-                    })),
-            );
-        }
-        if shown.len() > MODEL_CHIPS {
-            chips = chips.child(label_owned(
-                tr!("ai.more_models", n = shown.len() - MODEL_CHIPS).to_string(),
-                p.muted_fg,
-            ));
-        } else if shown.is_empty() && !self.models.is_empty() {
-            chips = chips.child(label_owned(tr!("ai.no_match", q = filter.trim()).to_string(), p.muted_fg));
-        }
-
         let head = v_flex()
             .flex_none()
             .gap_1()
@@ -906,28 +1225,62 @@ impl AiChatView {
         if self.settings.providers.is_empty() {
             return head.into_any_element();
         }
-        head.child(label(tr!("common.name")))
-            .child(Input::new(&self.name))
-            .child(label(tr!("ai.server")))
-            .child(Input::new(&self.base_url))
+
+        // Model: the server's list (searchable) once loaded, else the id.
+        let loaded = !self.models.is_empty();
+        let current = self.model.read(cx).value().trim().to_string();
+        let model_field = if loaded {
+            Select::new(&self.model_select)
+                .placeholder(if current.is_empty() { tr!("ai.pick_model") } else { current.clone().into() })
+                .search_placeholder(tr!("ai.search_models", n = self.models.len()))
+                .menu_max_h(px(360.))
+                .into_any_element()
+        } else {
+            Input::new(&self.model).into_any_element()
+        };
+        let reload = Button::new("ai-models")
+            .ghost()
+            .icon(Icon::new(if self.models_loading { IconName::LoaderCircle } else { IconName::Redo2 }))
+            .tooltip(tr!("ai.reload_models"))
+            .disabled(self.models_loading)
+            .on_click(cx.listener(|this, _, window, cx| this.fetch_models(window, cx)));
+
+        let advanced = self.show_advanced.then(|| {
+            v_flex()
+                .gap_1()
+                .pl_2()
+                .border_l_1()
+                .border_color(p.border)
+                .child(label(tr!("common.name")))
+                .child(Input::new(&self.name))
+                .child(label(tr!("ai.server")))
+                .child(Input::new(&self.base_url))
+                .when(loaded, |t| t.child(label(tr!("ai.model_id"))).child(Input::new(&self.model)))
+        });
+
+        head.child(label(tr!("ai.api_key")))
+            .child(Input::new(&self.api_key).mask_toggle())
             .child(label(tr!("ai.model")))
             .child(
                 h_flex()
                     .gap_1()
-                    .child(div().flex_1().child(Input::new(&self.model)))
-                    .child(
-                        Button::new("ai-models")
-                            .outline()
-                            .label(if self.models_loading { SharedString::from("…") } else { tr!("ai.list") })
-                            .disabled(self.models_loading)
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.fetch_models(window, cx)
-                            })),
-                    ),
+                    .items_center()
+                    .child(div().flex_1().min_w_0().child(model_field))
+                    .child(reload),
             )
-            .child(chips)
-            .child(label(tr!("ai.api_key")))
-            .child(Input::new(&self.api_key).mask_toggle())
+            .child(
+                h_flex().child(
+                    Button::new("ai-advanced")
+                        .ghost()
+                        .icon(Icon::new(if self.show_advanced { IconName::ChevronDown } else { IconName::ChevronRight }))
+                        .label(tr!("ai.advanced"))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.show_advanced = !this.show_advanced;
+                            cx.notify();
+                        })),
+                ),
+            )
+            .children(advanced)
             .child(
                 h_flex()
                     .justify_between()
@@ -944,7 +1297,10 @@ impl AiChatView {
                         Button::new("ai-save")
                             .primary()
                             .label(tr!("ai.save"))
-                            .on_click(cx.listener(|this, _, _, cx| this.save_settings(cx))),
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.save_settings(cx);
+                                this.ensure_models(window, cx);
+                            })),
                     ),
             )
             .into_any_element()
@@ -973,8 +1329,8 @@ impl AiChatView {
                     .items_center()
                     .gap_2()
                     .px_2()
-                    .py(px(6.))
-                    .rounded(px(4.))
+                    .py(theme::scaled(theme::SPACE_SM))
+                    .rounded(px(theme::RADIUS_XS))
                     .cursor_pointer()
                     .when(current, |d| d.bg(p.accent))
                     .hover(move |s| s.bg(p.tree_hover))
@@ -1050,7 +1406,7 @@ impl AiChatView {
                         div().pl_6().child(
                             div()
                                 .p_2()
-                                .rounded(px(6.))
+                                .rounded(px(theme::RADIUS_SM))
                                 .bg(p.accent)
                                 .text_size(theme::scaled(theme::TEXT_MD))
                                 .child(text.clone()),
@@ -1067,20 +1423,32 @@ impl AiChatView {
                                 .child(tr!("ai.thinking")),
                         );
                     }
-                    for (si, (code, seg)) in segments(text).into_iter().enumerate() {
-                        if !code {
-                            body = body.child(
-                                div()
-                                    .text_size(theme::scaled(theme::TEXT_MD))
-                                    .child(seg),
-                            );
-                            continue;
-                        }
+                    let pending = self.streaming && mi == last_ix;
+                    for (si, block) in ai::blocks(text).into_iter().enumerate() {
+                        let seg = match block {
+                            Block::Text(seg) => {
+                                body = body.child(
+                                    div()
+                                        .text_size(theme::scaled(theme::TEXT_MD))
+                                        .child(seg),
+                                );
+                                continue;
+                            }
+                            Block::Chart { req, sql } => {
+                                body = body.child(self.render_chart_block(mi, si, req, sql, connected, pending, cx));
+                                continue;
+                            }
+                            Block::Open(targets) => {
+                                body = body.child(self.render_open_block(mi, si, targets, connected, cx));
+                                continue;
+                            }
+                            Block::Code(seg) => seg,
+                        };
                         let (a, b, c) = (seg.clone(), seg.clone(), seg.clone());
                         let danger = ai::needs_confirmation(&seg);
                         body = body.child(
                             v_flex()
-                                .rounded(px(4.))
+                                .rounded(px(theme::RADIUS_XS))
                                 .border_1()
                                 .border_color(if danger { p.destructive } else { p.border })
                                 .bg(p.background)
@@ -1127,7 +1495,7 @@ impl AiChatView {
                     let color = if *ok { p.conn_ok } else { p.conn_err };
                     list = list.child(
                         v_flex()
-                            .rounded(px(4.))
+                            .rounded(px(theme::RADIUS_XS))
                             .border_1()
                             .border_color(color.opacity(0.5))
                             .bg(p.background)

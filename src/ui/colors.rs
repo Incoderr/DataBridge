@@ -18,7 +18,7 @@ use crate::ui::theme::{self, Palette};
 pub const GROUPS: &[(&str, &[&str])] = &[
     (
         "colors.group_base",
-        &["background", "foreground", "muted_fg", "card", "border", "input", "secondary", "accent", "accent_fg"],
+        &["background", "foreground", "muted_fg", "card", "border", "input", "secondary", "accent", "accent_fg", "overlay", "skeleton"],
     ),
     (
         "colors.group_accent",
@@ -36,7 +36,7 @@ pub const GROUPS: &[(&str, &[&str])] = &[
     ),
     ("colors.group_grid", &["table_header", "table_border", "table_row_alt", "table_selected"]),
     ("colors.group_types", &["number", "string", "date", "keyword", "json", "uuid", "comment"]),
-    ("colors.group_status", &["conn_ok", "conn_err"]),
+    ("colors.group_status", &["conn_ok", "conn_err", "warning"]),
     ("colors.group_charts", &["chart_1", "chart_2", "chart_3", "chart_4", "chart_5"]),
 ];
 
@@ -173,7 +173,7 @@ mod tests {
             .map(|(g, _)| g.to_string())
             .chain(theme::TOKENS.iter().map(|t| format!("color.{t}")));
         for key in keys {
-            for locale in ["en", "ru"] {
+            for locale in crate::ui::settings::Language::ALL.map(crate::ui::settings::Language::key) {
                 let text = rust_i18n::t!(&key, locale = locale);
                 assert_ne!(text, key, "missing {locale} text for {key}");
             }
