@@ -113,8 +113,7 @@ modelos locais.
 
 Os produtos compatíveis usam o driver da sua engine, que considera as
 particularidades de cada um: esquemas do sistema, catálogos, cancelamento de
-consultas, estimativa de linhas. Redis e Cassandra / ScyllaDB estão nos
-[planos](#planos).
+consultas, estimativa de linhas.
 
 ## Instalação
 

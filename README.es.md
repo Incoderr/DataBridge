@@ -115,8 +115,7 @@ OpenAI, incluidos los modelos locales.
 
 Los productos compatibles funcionan con el controlador de su motor, que
 tiene en cuenta sus particularidades: esquemas del sistema, catálogos,
-cancelación de consultas, estimación de filas. Redis y Cassandra / ScyllaDB
-están en los [planes](#planes).
+cancelación de consultas, estimación de filas.
 
 ## Instalación
 

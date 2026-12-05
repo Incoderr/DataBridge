@@ -110,7 +110,6 @@ server, local models included.
 
 Compatible products run on their engine's driver, which accounts for their
 differences: system schemas, catalogs, query cancellation, row estimates.
-Redis and Cassandra / ScyllaDB are on the [roadmap](#roadmap).
 
 ## Installation
 

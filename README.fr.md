@@ -119,8 +119,7 @@ compris les modèles locaux.
 
 Les produits compatibles passent par le pilote de leur moteur, qui tient
 compte de leurs particularités : schémas système, catalogues, annulation des
-requêtes, estimation du nombre de lignes. Redis et Cassandra / ScyllaDB sont
-[prévus](#feuille-de-route).
+requêtes, estimation du nombre de lignes.
 
 ## Installation
 

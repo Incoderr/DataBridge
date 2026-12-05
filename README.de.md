@@ -115,8 +115,7 @@ arbeitet mit jedem OpenAI-kompatiblen Server, auch mit lokalen Modellen.
 
 Kompatible Produkte laufen über den Treiber ihrer Engine, der ihre
 Besonderheiten berücksichtigt: Systemschemas, Kataloge, Abbruch von
-Abfragen, Zeilenschätzungen. Redis und Cassandra / ScyllaDB sind
-[geplant](#pläne).
+Abfragen, Zeilenschätzungen.
 
 ## Installation
 
