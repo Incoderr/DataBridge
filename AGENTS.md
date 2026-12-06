@@ -35,12 +35,17 @@ cargo run                             # real connections
 ```
 
 Before finishing any Rust change, run `cargo test` and
-`cargo check --no-default-features`. CI (`.github/workflows/windows.yml`)
-runs both plus `cargo build --release` and the installer.
+`cargo check --no-default-features`. CI (`.github/workflows/windows.yml`,
+despite the name: every platform) runs both on Windows x64, the unit tests
+on macOS and Linux, and builds the release packages: Windows x64/arm64
+(installer + portable zip), macOS universal `.dmg`, Linux x86_64/aarch64
+AppImage/deb/rpm/tar.gz (`installer/package-*.sh`). Only Windows x64 is
+tested by hand.
 
 Tests that need a live server are `#[ignore]`d (e.g.
 `CLICKHOUSE_URL=… cargo test clickhouse_live -- --ignored`). Code under
-`#[cfg(not(windows))]` (Mongo's UDP/TCP DNS client) is not compiled by CI.
+`#[cfg(not(windows))]` (Mongo's UDP/TCP DNS client) is compiled only by
+the macOS / Linux CI jobs: push to a `ci/**` branch to check it.
 
 ## Architecture rules (ask before deviating)
 
@@ -172,7 +177,8 @@ so grids, tree and diagrams refresh.
   screen go through `model::mask_url_secrets`.
 - **Installer:** never change the Inno Setup `AppId`. `Cargo.toml`
   `version` must match the release tag. Asset names in `core/update.rs`
-  (`SETUP_ASSET`, `LEGACY_ASSET`) must match what CI publishes.
+  (`SETUP_ASSET`, `SETUP_ASSET_ARM64`, `LEGACY_ASSET`) must match what
+  CI publishes.
 
 ## Dependencies
 

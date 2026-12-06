@@ -1,9 +1,11 @@
 ; DataBridge installer (Inno Setup 6). Built by CI on every `v*` tag:
 ;
-;   iscc /DAppVersion=0.5.0 installer\databridge.iss
+;   iscc /DAppVersion=0.9.0 installer\databridge.iss
+;   iscc /DAppVersion=0.9.0 /DArch=arm64 /DExeDir=..\target\aarch64-pc-windows-msvc\release installer\databridge.iss
 ;
-; -> dist\DataBridge-Setup-x64.exe (the name `core::update::SETUP_ASSET`
-; downloads; keep them in step).
+; -> dist\DataBridge-Setup-x64.exe / dist\DataBridge-Setup-arm64.exe (the
+; names `core::update::setup_asset` downloads; keep them in step). Both
+; share the AppId: a machine runs one of them.
 ;
 ; Per-user install like VS Code's user setup: %LOCALAPPDATA%\Programs\
 ; DataBridge, no administrator rights, Start menu entry, optional desktop
@@ -20,6 +22,13 @@
 
 #ifndef AppVersion
   #define AppVersion "0.0.0"
+#endif
+; x64 or arm64, and the directory holding that build's exe.
+#ifndef Arch
+  #define Arch "x64"
+#endif
+#ifndef ExeDir
+  #define ExeDir "..\target\release"
 #endif
 
 #define AppName "DataBridge"
@@ -49,10 +58,15 @@ UninstallDisplayName={#AppName}
 UninstallDisplayIcon={app}\{#AppExe}
 ; The same icon build.rs embeds into the exe.
 SetupIconFile=..\assets\app.ico
+#if Arch == "arm64"
+ArchitecturesAllowed=arm64
+ArchitecturesInstallIn64BitMode=arm64
+#else
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
+#endif
 OutputDir=..\dist
-OutputBaseFilename=DataBridge-Setup-x64
+OutputBaseFilename=DataBridge-Setup-{#Arch}
 Compression=lzma2/max
 SolidCompression=yes
 WizardStyle=modern
@@ -71,7 +85,7 @@ ru.CloseApp=DataBridge запущен. Закройте его и нажмите
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
 
 [Files]
-Source: "..\target\release\{#AppExe}"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#ExeDir}\{#AppExe}"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
 Name: "{autoprograms}\{#AppName}"; Filename: "{app}\{#AppExe}"

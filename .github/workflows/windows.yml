@@ -1,22 +1,29 @@
-# Windows build of the GPUI app (the repo root is cargo-only; /site has
-# its own toolchain and deploys separately, so it does not trigger this).
+# Release builds for every platform (the file keeps its old name: the
+# README badges point at it). The repo root is cargo-only; /site has its
+# own toolchain and deploys separately, so it does not trigger this.
 #
-# - every push to main / PR: tests, the mock-only build, a release build;
-#   the zipped exe is kept as a workflow artifact for 14 days.
-# - a pushed tag `v*` (e.g. `git tag v0.2.0 && git push origin v0.2.0`):
-#   the same build, attached to a GitHub Release for that tag:
-#   - `DataBridge-Setup-x64.exe` + `.sha256` (Inno Setup, installer/
-#     databridge.iss) — the installer, and what the in-app updater
-#     (src/core/update.rs, `SETUP_ASSET`) downloads and runs silently;
-#   - the portable zip;
-#   - the bare `databridge-windows-x64.exe` + `.sha256`: only for 0.3/0.4,
-#     whose updater swaps the exe in place (the new version then offers the
-#     installer). Keep all names.
-name: Windows build
+# - every push to main / ci/** and every PR: tests, the mock-only build and
+#   all the packages below; they are kept as workflow artifacts for 14 days.
+# - a pushed tag `v*` (`git tag v0.9.0 && git push origin v0.9.0`): the same,
+#   attached to a GitHub Release for that tag with SHA256SUMS.txt.
+#
+# Packages (<ver> = Cargo.toml version):
+#   Windows x64 / arm64  DataBridge-Setup-<arch>.exe + .sha256 (Inno Setup,
+#                        installer/databridge.iss; the in-app updater,
+#                        src/core/update.rs `setup_asset`, downloads these
+#                        fixed names), databridge-<ver>-windows-<arch>-portable.zip
+#   Windows x64 only     databridge-windows-x64.exe + .sha256: the bare exe
+#                        the 0.3/0.4 updater swaps in place. Keep all names.
+#   macOS universal      databridge-<ver>-macos-universal.dmg (installer/package-macos.sh)
+#   Linux x86_64/aarch64 .AppImage, .deb, .rpm, .tar.gz (installer/package-linux.sh)
+#
+# Only Windows x64 is tested by hand; arm64 is cross-compiled (no runner
+# can start it), macOS and Linux run the unit tests on their runners.
+name: Build
 
 on:
   push:
-    branches: [main]
+    branches: [main, "ci/**"]
     tags: ["v*"]
     paths-ignore: ["site/**", "**.md"]
   pull_request:
@@ -24,19 +31,136 @@ on:
   workflow_dispatch:
 
 concurrency:
-  group: windows-${{ github.ref }}
+  group: build-${{ github.ref }}
   cancel-in-progress: true
 
 permissions:
   contents: read
 
+env:
+  CARGO_TERM_COLOR: always
+
 jobs:
-  build:
+  windows:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x64
+            target: x86_64-pc-windows-msvc
+          - arch: arm64
+            target: aarch64-pc-windows-msvc
     runs-on: windows-latest
-    env:
-      CARGO_TERM_COLOR: always
     steps:
       - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.target }}
+
+      - name: Tests
+        if: matrix.arch == 'x64'
+        run: cargo test
+
+      - name: Mock-only build (feature isolation)
+        if: matrix.arch == 'x64'
+        run: cargo check --no-default-features
+
+      - name: Release build
+        run: cargo build --release --target ${{ matrix.target }}
+
+      - name: Package
+        shell: pwsh
+        run: |
+          $version = (Select-String -Path Cargo.toml -Pattern '^version = "(.+)"' | Select-Object -First 1).Matches[0].Groups[1].Value
+          $exeDir = "target\${{ matrix.target }}\release"
+          New-Item -ItemType Directory -Force out, portable | Out-Null
+          function Write-Sum($file) {
+            $hash = (Get-FileHash "out\$file" -Algorithm SHA256).Hash.ToLower()
+            "$hash  $file" | Out-File -FilePath "out\$file.sha256" -Encoding ascii -NoNewline
+          }
+
+          Copy-Item "$exeDir\databridge.exe" portable\
+          Compress-Archive -Path portable\databridge.exe -DestinationPath "out\databridge-$version-windows-${{ matrix.arch }}-portable.zip" -Force
+
+          if ("${{ matrix.arch }}" -eq "x64") {
+            Copy-Item "$exeDir\databridge.exe" out\databridge-windows-x64.exe
+            Write-Sum databridge-windows-x64.exe
+          }
+
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress }
+          & $iscc "/DAppVersion=$version" "/DArch=${{ matrix.arch }}" "/DExeDir=..\$exeDir" installer\databridge.iss
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $setup = "DataBridge-Setup-${{ matrix.arch }}.exe"
+          Copy-Item "dist\$setup" "out\$setup"
+          Write-Sum $setup
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: databridge-windows-${{ matrix.arch }}
+          path: out/*
+          retention-days: 14
+
+  macos:
+    runs-on: macos-latest
+    env:
+      MACOSX_DEPLOYMENT_TARGET: "11.0"
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Tests
+        run: cargo test
+
+      - name: Release builds (Apple silicon + Intel)
+        run: |
+          cargo build --release --target aarch64-apple-darwin
+          cargo build --release --target x86_64-apple-darwin
+
+      - name: Package
+        run: |
+          VERSION=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          bash installer/package-macos.sh "$VERSION"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: databridge-macos-universal
+          path: dist/*.dmg
+          retention-days: 14
+
+  linux:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            runner: ubuntu-22.04
+            deb: amd64
+          - arch: aarch64
+            runner: ubuntu-22.04-arm
+            deb: arm64
+    # 22.04: the binaries need glibc 2.35, so they run on most current distros.
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: System libraries (GPUI: X11, Wayland, Vulkan, fonts)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config clang libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev \
+            libx11-xcb-dev libxcb1-dev libvulkan-dev libfontconfig1-dev \
+            libfreetype6-dev libzstd-dev file
 
       - uses: dtolnay/rust-toolchain@stable
 
@@ -45,69 +169,49 @@ jobs:
       - name: Tests
         run: cargo test
 
-      - name: Mock-only build (feature isolation)
-        run: cargo check --no-default-features
-
       - name: Release build
         run: cargo build --release
 
-      - name: Package
-        shell: pwsh
+      - name: Packaging tools (nfpm, appimagetool)
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          $name = "databridge-${{ github.ref_type == 'tag' && github.ref_name || github.sha }}-windows-x64"
-          New-Item -ItemType Directory -Force dist | Out-Null
-          Copy-Item target/release/databridge.exe dist/
-          Compress-Archive -Path dist/databridge.exe -DestinationPath "$name.zip" -Force
-          "ZIP=$name.zip" | Out-File -FilePath $env:GITHUB_ENV -Append
-          # Self-update assets (names fixed in src/core/update.rs).
-          $exe = "databridge-windows-x64.exe"
-          Copy-Item target/release/databridge.exe $exe
-          $hash = (Get-FileHash $exe -Algorithm SHA256).Hash.ToLower()
-          "$hash  $exe" | Out-File -FilePath "$exe.sha256" -Encoding ascii -NoNewline
+          gh release download -R goreleaser/nfpm --pattern "nfpm_*_${{ matrix.deb }}.deb" -O nfpm.deb
+          sudo dpkg -i nfpm.deb
+          gh release download continuous -R AppImage/appimagetool --pattern "appimagetool-${{ matrix.arch }}.AppImage" -O appimagetool
+          chmod +x appimagetool
+          sudo mv appimagetool /usr/local/bin/
 
-      - name: Installer
-        shell: pwsh
+      - name: Package
         run: |
-          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
-          if (-not (Test-Path $iscc)) {
-            choco install innosetup -y --no-progress
-          }
-          $version = (Select-String -Path Cargo.toml -Pattern '^version = "(.+)"' | Select-Object -First 1).Matches[0].Groups[1].Value
-          & $iscc "/DAppVersion=$version" installer\databridge.iss
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $setup = "DataBridge-Setup-x64.exe"
-          Copy-Item "dist\$setup" $setup
-          $hash = (Get-FileHash $setup -Algorithm SHA256).Hash.ToLower()
-          "$hash  $setup" | Out-File -FilePath "$setup.sha256" -Encoding ascii -NoNewline
+          VERSION=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          bash installer/package-linux.sh "$VERSION" "${{ matrix.arch }}"
 
       - uses: actions/upload-artifact@v4
         with:
-          name: databridge-windows-x64
-          path: |
-            ${{ env.ZIP }}
-            DataBridge-Setup-x64.exe
-            DataBridge-Setup-x64.exe.sha256
-            databridge-windows-x64.exe
-            databridge-windows-x64.exe.sha256
+          name: databridge-linux-${{ matrix.arch }}
+          path: dist/*
           retention-days: 14
 
   release:
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: build
+    needs: [windows, macos, linux]
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
       - uses: actions/download-artifact@v4
         with:
-          name: databridge-windows-x64
+          path: out
+          merge-multiple: true
+
+      - name: Checksums
+        run: |
+          cd out
+          sha256sum $(ls | grep -v '\.sha256$') > SHA256SUMS.txt
+          cat SHA256SUMS.txt
 
       - uses: softprops/action-gh-release@v2
         with:
-          files: |
-            DataBridge-Setup-x64.exe
-            DataBridge-Setup-x64.exe.sha256
-            *.zip
-            databridge-windows-x64.exe
-            databridge-windows-x64.exe.sha256
+          files: out/*
           generate_release_notes: true

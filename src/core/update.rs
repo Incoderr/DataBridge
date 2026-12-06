@@ -1,10 +1,12 @@
 //! Updates from GitHub Releases, the way installed Windows programs do it.
 //!
-//! DataBridge ships as an Inno Setup installer (`installer/databridge.iss`,
-//! per-user into `%LOCALAPPDATA%\Programs\DataBridge`, Start menu entry,
-//! uninstaller in "Installed apps") plus a portable zip. The Windows CI
-//! (`.github/workflows/windows.yml`) attaches to every `v*` release the
-//! installer ([`SETUP_ASSET`]) and its SHA-256 (`<SETUP_ASSET>.sha256`).
+//! DataBridge ships on Windows as an Inno Setup installer
+//! (`installer/databridge.iss`, per-user into
+//! `%LOCALAPPDATA%\Programs\DataBridge`, Start menu entry, uninstaller in
+//! "Installed apps") plus a portable zip, for x64 and arm64. CI
+//! (`.github/workflows/windows.yml`) attaches to every `v*` release each
+//! installer ([`setup_asset`]: [`SETUP_ASSET`] / [`SETUP_ASSET_ARM64`]) and
+//! its SHA-256 (`<asset>.sha256`), next to the macOS and Linux packages.
 //!
 //! The app asks the GitHub API for the latest (non-pre)release ([`check`]);
 //! when its tag is newer than `CARGO_PKG_VERSION`, the UI offers it.
@@ -38,8 +40,15 @@ use crate::core::runtime;
 
 /// `owner/name` of the GitHub repository that publishes the releases.
 pub const REPO: &str = "Incoderr/DataBridge";
-/// Release asset with the Windows installer (and `<SETUP_ASSET>.sha256`).
+/// Release asset with the Windows x64 installer (and `<SETUP_ASSET>.sha256`).
 pub const SETUP_ASSET: &str = "DataBridge-Setup-x64.exe";
+/// The same for Windows on ARM.
+pub const SETUP_ASSET_ARM64: &str = "DataBridge-Setup-arm64.exe";
+
+/// The installer this build updates itself with: the one of its CPU.
+pub fn setup_asset() -> &'static str {
+    if cfg!(target_arch = "aarch64") { SETUP_ASSET_ARM64 } else { SETUP_ASSET }
+}
 /// The bare exe the 0.3 / 0.4 updater swaps in (see the module doc);
 /// CI publishes it, this version never downloads it.
 #[allow(dead_code)]
@@ -172,8 +181,8 @@ fn newer_release(rel: GhRelease, current: &str) -> Option<Release> {
     Some(Release {
         version: rel.tag_name.trim_start_matches(['v', 'V']).to_string(),
         page_url: rel.html_url.clone(),
-        setup_url: asset(SETUP_ASSET),
-        sha256_url: asset(&format!("{SETUP_ASSET}.sha256")),
+        setup_url: asset(setup_asset()),
+        sha256_url: asset(&format!("{}.sha256", setup_asset())),
     })
 }
 

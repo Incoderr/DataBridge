@@ -1,0 +1,44 @@
+# .deb / .rpm manifest for nfpm (installer/package-linux.sh sets VERSION,
+# NFPM_ARCH and TREE, the staged /usr tree).
+name: databridge
+arch: ${NFPM_ARCH}
+platform: linux
+version: ${VERSION}
+section: database
+priority: optional
+maintainer: Incoderr <https://github.com/Incoderr>
+description: |
+  Native database client: schema browser, data editor, SQL editor and
+  AI assistant for PostgreSQL, MySQL, SQLite, MongoDB, ClickHouse and
+  compatible databases.
+vendor: Incoderr
+homepage: https://github.com/Incoderr/DataBridge
+
+contents:
+  - src: ${TREE}/usr/
+    dst: /usr/
+    type: tree
+
+# GPUI draws with Vulkan and talks to X11 or Wayland; fontconfig finds the
+# system fonts.
+overrides:
+  deb:
+    depends:
+      - libc6
+      - libxkbcommon0
+      - libxkbcommon-x11-0
+      - libwayland-client0
+      - libvulkan1
+      - libfontconfig1
+      - libfreetype6
+      - libx11-xcb1
+      - libxcb1
+  rpm:
+    depends:
+      - libxkbcommon
+      - libxkbcommon-x11
+      - libwayland-client
+      - vulkan-loader
+      - fontconfig
+      - freetype
+      - libxcb
