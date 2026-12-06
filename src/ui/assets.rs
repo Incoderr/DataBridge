@@ -50,6 +50,9 @@ static BRAND_ICONS: &[(&str, &[u8])] = &[
     ("brand/yugabytedb.svg", include_bytes!("../../assets/icons/yugabytedb.svg")),
     ("brand/starrocks.svg", include_bytes!("../../assets/icons/starrocks.svg")),
     ("brand/azurecosmosdb.svg", include_bytes!("../../assets/icons/azurecosmosdb.svg")),
+    ("brand/valkey.svg", include_bytes!("../../assets/icons/valkey.svg")),
+    ("brand/keydb.svg", include_bytes!("../../assets/icons/keydb.svg")),
+    ("brand/dragonfly.svg", include_bytes!("../../assets/icons/dragonfly.svg")),
 ];
 
 /// Extra Lucide glyphs missing from the bundled gpui-component icon set.
@@ -83,6 +86,8 @@ static EXTRA_ICONS: &[(&str, &[u8])] = &[
     ("icons/key.svg", include_bytes!("../../assets/icons/key.svg")),
     ("icons/collapse-all.svg", include_bytes!("../../assets/icons/collapse-all.svg")),
     ("icons/unplug.svg", include_bytes!("../../assets/icons/unplug.svg")),
+    // Pub/Sub (Redis): lucide `radio`.
+    ("icons/radio.svg", include_bytes!("../../assets/icons/radio.svg")),
 ];
 
 pub struct AppAssets;

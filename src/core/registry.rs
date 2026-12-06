@@ -33,8 +33,8 @@ pub fn is_supported(t: DbType) -> bool {
         Engine::Postgres => cfg!(feature = "postgres"),
         Engine::MySql => cfg!(feature = "mysql"),
         Engine::Sqlite => cfg!(feature = "sqlite"),
-        Engine::Mongo | Engine::ClickHouse => true,
-        Engine::Redis | Engine::Cassandra => false,
+        Engine::Mongo | Engine::ClickHouse | Engine::Redis => true,
+        Engine::Cassandra => false,
     }
 }
 
@@ -72,7 +72,9 @@ fn driver(conn: &DbConnection) -> Result<Arc<dyn DbSession>, DbError> {
         Engine::Sqlite => Arc::new(crate::drivers::sqlite::SqliteSession::new(conn)),
         Engine::Mongo => Arc::new(crate::drivers::mongo::MongoSession::new(conn)),
         Engine::ClickHouse => Arc::new(crate::drivers::clickhouse::ClickHouseSession::new(conn)),
-        // No driver for this type (Redis / Cassandra stubs, or a build
+        // Valkey, KeyDB and Dragonfly speak RESP too.
+        Engine::Redis => Arc::new(crate::drivers::redis::RedisSession::new(conn)),
+        // No driver for this type (Cassandra stub, or a build
         // without the feature): fail loudly. Falling back to the mock
         // would show fake demo tables as if they were the user's database.
         #[allow(unreachable_patterns)]

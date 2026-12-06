@@ -43,6 +43,8 @@ pub enum TabKind {
     /// The SQL editor (Stage 5), optionally seeded with starter text
     /// (the tr!("common.new_table") template).
     Sql(Option<String>),
+    /// Redis Pub/Sub: listen to channels, publish to them.
+    PubSub,
 }
 
 #[derive(Clone)]
@@ -2401,6 +2403,7 @@ impl crate::ui::app::DataBridge {
             .can_create_tables()
             .then(|| self.default_schema())
             .flatten();
+        let pubsub = self.has_pubsub();
         div()
             .id("empty")
             .flex()
@@ -2452,7 +2455,18 @@ impl crate::ui::app::DataBridge {
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.open_query_tab(window, cx);
                                     })),
-                            ),
+                            )
+                            .when(pubsub, |this| {
+                                this.child(
+                                    Button::new("empty-pubsub")
+                                        .ghost()
+                                        .icon(Icon::empty().path("icons/radio.svg"))
+                                        .label(tr!("pubsub.tab"))
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.open_pubsub(window, cx);
+                                        })),
+                                )
+                            }),
                     ),
             )
     }

@@ -315,9 +315,14 @@ impl QueryView {
         self.run(window, cx);
     }
 
-    /// The editor's line-comment prefix: mongosh is JavaScript.
+    /// The editor's line-comment prefix: mongosh is JavaScript, Redis
+    /// scripts are redis-cli lines.
     fn comment_prefix(&self) -> &'static str {
-        if self.conn.db_type.engine() == crate::core::model::Engine::Mongo { "//" } else { "--" }
+        match self.conn.db_type.engine() {
+            crate::core::model::Engine::Mongo => "//",
+            crate::core::model::Engine::Redis => "#",
+            _ => "--",
+        }
     }
 
     /// Run the selection, else the statement under the cursor

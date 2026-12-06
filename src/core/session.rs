@@ -7,12 +7,26 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
-use tokio::sync::{oneshot, watch};
+use tokio::sync::{mpsc, oneshot, watch};
 
 use crate::core::error::DbError;
 use crate::core::model::{
-    CellChange, Page, Ping, QueryPage, Relation, RowQuery, SchemaMeta, TableRef,
+    CellChange, Page, Ping, QueryPage, Relation, RowQuery, SchemaMeta, TableRef, Value,
 };
+
+/// One Pub/Sub message (Redis): the channel, the pattern it matched
+/// (pattern subscriptions), the payload and when it arrived.
+#[derive(Debug, Clone)]
+pub struct PubSubMessage {
+    pub channel: String,
+    pub pattern: Option<String>,
+    pub payload: Value,
+    pub received: chrono::DateTime<chrono::Local>,
+}
+
+/// Messages of one subscription. It ends (`None`) when the subscription
+/// is cancelled; a lost connection sends one `Err` first.
+pub type PubSubStream = mpsc::Receiver<Result<PubSubMessage, DbError>>;
 
 #[async_trait]
 pub trait DbSession: Send + Sync {
@@ -94,6 +108,21 @@ pub trait DbSession: Send + Sync {
     ) -> Result<u64, DbError> {
         let _ = (table, pk, text);
         Err(DbError::new("this driver does not store documents"))
+    }
+
+    /// Pub/Sub (Redis): listen on `channels` (names with `*`, `?` or `[`
+    /// are patterns) on a connection of its own. Messages stream in until
+    /// `cancel` fires or the stream is dropped.
+    async fn subscribe(&self, channels: Vec<String>, cancel: CancelToken) -> Result<PubSubStream, DbError> {
+        let _ = (channels, cancel);
+        Err(DbError::new("this driver has no Pub/Sub"))
+    }
+
+    /// Pub/Sub: send `message` to `channel`; returns how many subscribers
+    /// received it.
+    async fn publish(&self, channel: String, message: String) -> Result<u64, DbError> {
+        let _ = (channel, message);
+        Err(DbError::new("this driver has no Pub/Sub"))
     }
 
     /// Tree context menu: drop a table or view (`table.kind` picks the
@@ -272,6 +301,22 @@ impl SessionHandle {
     pub fn drop_table(&self, table: TableRef) -> oneshot::Receiver<Result<(), DbError>> {
         let session = self.0.clone();
         crate::core::runtime::spawn(async move { session.drop_table(table).await })
+    }
+
+    /// Pub/Sub: the stream is a tokio channel, safe to await in a GPUI
+    /// task. Keep a clone of `cancel` to unsubscribe.
+    pub fn subscribe(
+        &self,
+        channels: Vec<String>,
+        cancel: CancelToken,
+    ) -> oneshot::Receiver<Result<PubSubStream, DbError>> {
+        let session = self.0.clone();
+        crate::core::runtime::spawn(async move { session.subscribe(channels, cancel).await })
+    }
+
+    pub fn publish(&self, channel: String, message: String) -> oneshot::Receiver<Result<u64, DbError>> {
+        let session = self.0.clone();
+        crate::core::runtime::spawn(async move { session.publish(channel, message).await })
     }
 }
 

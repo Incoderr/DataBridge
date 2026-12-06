@@ -14,7 +14,8 @@ Windows is the primary target (installer + self-update); macOS/Linux compile.
 src/core/      driver-agnostic domain: model, DbSession, registry, runtime, mock,
                storage, completion, chart, ai, update  (no GPUI views, no driver crates)
 src/drivers/   one DbSession impl per engine: postgres, mysql, sqlite (sqlx),
-               mongo/ (own client), clickhouse (HTTP), ssh (tunnel wrapper), util
+               mongo/ and redis/ (own clients on net: TCP + rustls),
+               clickhouse (HTTP), ssh (tunnel wrapper), util
 src/ui/        GPUI views; root entity DataBridge in app.rs
 assets/        fonts (include_bytes!) and SVG icons
 locales/       UI strings, one file per language (<locale>.yml)
@@ -43,7 +44,8 @@ AppImage/deb/rpm/tar.gz (`installer/package-*.sh`). Only Windows x64 is
 tested by hand.
 
 Tests that need a live server are `#[ignore]`d (e.g.
-`CLICKHOUSE_URL=… cargo test clickhouse_live -- --ignored`). Code under
+`CLICKHOUSE_URL=… cargo test clickhouse_live -- --ignored`,
+`REDIS_URL=redis://localhost:6379/15 cargo test redis_live -- --ignored`). Code under
 `#[cfg(not(windows))]` (Mongo's UDP/TCP DNS client) is compiled only by
 the macOS / Linux CI jobs: push to a `ci/**` branch to check it.
 
@@ -79,7 +81,8 @@ the macOS / Linux CI jobs: push to a `ci/**` branch to check it.
   counter before spawning, re-check it before applying. Reference:
   `RecordsDelegate::load` in `ui/workspace.rs`. Existing counters
   (`load_id`, `run_id`, `send_id`, `save_id`, `drop_id`, `schemas_id`,
-  `export_id`, `update_id`, `fk_gen`, `chart_gen`) must survive refactors.
+  `export_id`, `update_id`, `fk_gen`, `chart_gen`, `sub_id`, `publish_id`)
+  must survive refactors.
 
 ## Checklists
 
@@ -119,6 +122,10 @@ every language, a handler in its key context
 **New icon:** every `"icons/….svg"` the UI names must load
 (`every_icon_path_in_the_ui_loads`). Glyphs outside the kit's set go into
 `assets/icons` + `EXTRA_ICONS`.
+
+**Pub/Sub** (`DbSession::subscribe` / `publish`, Redis only): the stream is
+a tokio `mpsc` the UI awaits; every `DbSession` wrapper (`ssh.rs`) must
+forward both methods. `ui/pubsub.rs` guards with `sub_id` / `publish_id`.
 
 **Writes from the UI** (query tab, AI chat) call `DataBridge::data_changed`
 so grids, tree and diagrams refresh.
@@ -199,7 +206,7 @@ crate that drags in a large tree (as done for MongoDB and ClickHouse).
 
 ## Roadmap (open items)
 
-- Redis (Valkey, KeyDB, Dragonfly) — own RESP client preferred.
+- Redis: a `--mock` tree, reads from replicas, sharded Pub/Sub.
 - Cassandra / ScyllaDB (CQL native protocol).
 - HTTP-protocol stores on `reqwest`: Turso / libSQL, Trino, Elasticsearch.
 - Query editor: result tabs, run a whole script statement by statement.

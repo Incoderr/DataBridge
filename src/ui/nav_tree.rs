@@ -59,7 +59,9 @@ fn note_height(lines: usize) -> f32 {
 /// on-screen range of these into elements.
 pub enum TreeRow {
     /// A schema: expandable, with its diagram / new-table actions.
-    Schema { name: String, open: bool, can_create: bool },
+    /// `pubsub`: the store has Pub/Sub (Redis) and no relations, so the
+    /// row offers Pub/Sub instead of the diagram.
+    Schema { name: String, open: bool, can_create: bool, pubsub: bool },
     /// Tables / Views / Routines of a schema.
     Group { label: SharedString, count: usize, node_id: String, open: bool },
     /// Table / view / routine — opens a records tab. `open` is `None` when
@@ -328,6 +330,7 @@ impl DataBridge {
         let q = self.query.trim().to_lowercase();
         let matches = |label: &str| q.is_empty() || label.to_lowercase().contains(&q);
         let can_create = self.can_create_tables();
+        let pubsub = self.has_pubsub();
         let expanded = &self.expanded;
         let probed = &self.probed;
 
@@ -355,6 +358,7 @@ impl DataBridge {
                 name: sch.name.clone(),
                 open,
                 can_create,
+                pubsub,
             });
             if !open {
                 continue;
@@ -421,7 +425,9 @@ impl DataBridge {
 /// Turn one model row into its element. Called only for visible rows.
 fn render_tree_row(row: &TreeRow, p: &theme::Palette, cx: &mut Context<DataBridge>) -> AnyElement {
     match row {
-        TreeRow::Schema { name, open, can_create } => schema_row(name, *open, *can_create, p, cx),
+        TreeRow::Schema { name, open, can_create, pubsub } => {
+            schema_row(name, *open, *can_create, *pubsub, p, cx)
+        }
         TreeRow::Group { label, count, node_id, open } => {
             group_row(label.clone(), *count, node_id, *open, p, cx)
         }
@@ -539,6 +545,7 @@ fn schema_row(
     name: &str,
     open: bool,
     can_create: bool,
+    pubsub: bool,
     p: &theme::Palette,
     cx: &mut Context<DataBridge>,
 ) -> AnyElement {
@@ -557,13 +564,23 @@ fn schema_row(
                 .text_color(p.tree_fg)
                 .child(name.to_string()),
         )
-        .child(row_action(
-            format!("d:{name}"),
-            "icons/schema.svg",
-            tr!("tree.diagram"),
-            p,
-            cx.listener(move |this, _, window, cx| this.open_diagram(&diagram, window, cx)),
-        ))
+        .child(if pubsub {
+            row_action(
+                format!("ps:{name}"),
+                "icons/radio.svg",
+                tr!("pubsub.tab"),
+                p,
+                cx.listener(|this, _, window, cx| this.open_pubsub(window, cx)),
+            )
+        } else {
+            row_action(
+                format!("d:{name}"),
+                "icons/schema.svg",
+                tr!("tree.diagram"),
+                p,
+                cx.listener(move |this, _, window, cx| this.open_diagram(&diagram, window, cx)),
+            )
+        })
         .when(can_create, |this| {
             this.child(row_action(
                 format!("nt:{name}"),
@@ -577,15 +594,25 @@ fn schema_row(
         .context_menu(move |menu, _, _| {
             let (diagram_app, create_app) = (app.clone(), app.clone());
             let (diagram, create) = (menu_name.clone(), menu_name.clone());
-            let mut menu = menu.item(
-                PopupMenuItem::new(tr!("tree.diagram"))
-                    .icon(Icon::empty().path("icons/schema.svg"))
-                    .on_click(move |_, window, cx| {
-                        diagram_app
-                            .update(cx, |this, cx| this.open_diagram(&diagram, window, cx))
-                            .ok();
-                    }),
-            );
+            let mut menu = if pubsub {
+                menu.item(
+                    PopupMenuItem::new(tr!("pubsub.tab"))
+                        .icon(Icon::empty().path("icons/radio.svg"))
+                        .on_click(move |_, window, cx| {
+                            diagram_app.update(cx, |this, cx| this.open_pubsub(window, cx)).ok();
+                        }),
+                )
+            } else {
+                menu.item(
+                    PopupMenuItem::new(tr!("tree.diagram"))
+                        .icon(Icon::empty().path("icons/schema.svg"))
+                        .on_click(move |_, window, cx| {
+                            diagram_app
+                                .update(cx, |this, cx| this.open_diagram(&diagram, window, cx))
+                                .ok();
+                        }),
+                )
+            };
             if can_create {
                 menu = menu.item(
                     PopupMenuItem::new(tr!("common.new_table"))

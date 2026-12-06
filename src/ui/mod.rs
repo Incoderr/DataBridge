@@ -13,6 +13,7 @@ pub mod editing;
 pub mod keymap;
 pub mod nav_tree;
 pub mod panes;
+pub mod pubsub;
 pub mod query;
 pub mod settings;
 pub mod sidebar;

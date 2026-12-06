@@ -534,6 +534,15 @@ pub fn system_prompt(dialect: Option<DbType>, schemas: &[SchemaMeta]) -> String 
                      from sampled documents.\n",
                 );
             }
+            if t.engine() == Engine::Redis {
+                s.push_str(
+                    "This is a Redis key-value store, not SQL: write redis-cli commands, one per \
+                     line (`SELECT <n>` switches the database; SCAN 0 MATCH <pattern> COUNT 100, \
+                     TYPE, GET, HGETALL, LRANGE, SMEMBERS, ZRANGE … WITHSCORES, SET, HSET, DEL, \
+                     EXPIRE). Never KEYS, FLUSHDB or FLUSHALL unless asked. The schema lists \
+                     databases (db0, db1, …) and key patterns (`*`, `prefix:*`).\n",
+                );
+            }
         }
         None => s.push_str("No database is connected.\n"),
     }

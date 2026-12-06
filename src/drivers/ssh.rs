@@ -41,7 +41,7 @@ use crate::core::model::{
     CellChange, DbConnection, Page, Ping, QueryPage, Relation, RowQuery, SchemaMeta, SshAuth,
     SshConfig, TableRef, parse_db_url, rewrite_url_host,
 };
-use crate::core::session::{CancelToken, DbSession};
+use crate::core::session::{CancelToken, DbSession, PubSubStream};
 
 /// TCP connect + key exchange + authentication.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(20);
@@ -201,6 +201,14 @@ impl DbSession for TunneledSession {
 
     async fn drop_table(&self, table: TableRef) -> Result<(), DbError> {
         self.inner().await?.drop_table(table).await
+    }
+
+    async fn subscribe(&self, channels: Vec<String>, cancel: CancelToken) -> Result<PubSubStream, DbError> {
+        self.inner().await?.subscribe(channels, cancel).await
+    }
+
+    async fn publish(&self, channel: String, message: String) -> Result<u64, DbError> {
+        self.inner().await?.publish(channel, message).await
     }
 }
 

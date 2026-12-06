@@ -16,7 +16,7 @@ use super::model::{
     Ping, QueryPage, Relation, Row, RowQuery, SchemaMeta, TableMeta, TableRef, Value,
 };
 use super::model::is_select_like;
-use super::session::{CancelToken, DbSession, cancellable};
+use super::session::{CancelToken, DbSession, PubSubMessage, PubSubStream, cancellable};
 
 // ---------- Seeds ----------
 
@@ -682,6 +682,28 @@ struct MockEdits {
 pub struct MockSession {
     conn: DbConnection,
     edits: Mutex<MockEdits>,
+    /// Pub/Sub demo: what `publish` sends, every subscription hears.
+    pubsub: tokio::sync::broadcast::Sender<(String, String)>,
+}
+
+/// Pub/Sub demo: a subscription to a matching channel also hears this
+/// every [`MOCK_TICK`].
+const MOCK_TICKER: &str = "demo:ticker";
+const MOCK_TICK: Duration = Duration::from_secs(2);
+
+/// Redis-style glob match (`*`, `?`; `[` taken literally) for the demo.
+fn glob_match(pattern: &str, name: &str) -> bool {
+    fn go(p: &[char], n: &[char]) -> bool {
+        match (p.first(), n.first()) {
+            (None, None) => true,
+            (Some('*'), _) => go(&p[1..], n) || (!n.is_empty() && go(p, &n[1..])),
+            (Some('?'), Some(_)) => go(&p[1..], &n[1..]),
+            (Some(a), Some(b)) if a == b => go(&p[1..], &n[1..]),
+            _ => false,
+        }
+    }
+    let (p, n): (Vec<char>, Vec<char>) = (pattern.chars().collect(), name.chars().collect());
+    go(&p, &n)
 }
 
 impl MockSession {
@@ -689,6 +711,7 @@ impl MockSession {
         Self {
             conn: conn.clone(),
             edits: Mutex::new(MockEdits::default()),
+            pubsub: tokio::sync::broadcast::channel(256).0,
         }
     }
 
@@ -1007,6 +1030,62 @@ impl DbSession for MockSession {
             .dropped
             .insert((table.schema, table.name));
         Ok(())
+    }
+
+    /// Demo Pub/Sub: what `publish` sends, plus a tick on `demo:ticker`.
+    async fn subscribe(&self, channels: Vec<String>, cancel: CancelToken) -> Result<PubSubStream, DbError> {
+        if self.conn.db_type.engine() != Engine::Redis {
+            return Err(DbError::new("this driver has no Pub/Sub"));
+        }
+        if channels.is_empty() {
+            return Err(DbError::new("enter a channel to listen to"));
+        }
+        // `Some(pattern)` when a subscription hears `ch` (`Some(None)`: by name).
+        let hears = move |ch: &str| -> Option<Option<String>> {
+            if channels.iter().any(|c| c == ch) {
+                return Some(None);
+            }
+            channels.iter().find(|c| c.contains(['*', '?']) && glob_match(c, ch)).map(|p| Some(p.clone()))
+        };
+        let mut published = self.pubsub.subscribe();
+        let (tx, rx) = tokio::sync::mpsc::channel(256);
+        tokio::spawn(async move {
+            let mut ticks = tokio::time::interval(MOCK_TICK);
+            let mut n = 0u64;
+            loop {
+                let (channel, text) = tokio::select! {
+                    _ = cancel.cancelled() => break,
+                    _ = tx.closed() => break,
+                    _ = ticks.tick() => {
+                        n += 1;
+                        (MOCK_TICKER.to_string(), format!("{{\"tick\":{n}}}"))
+                    }
+                    m = published.recv() => match m {
+                        Ok(m) => m,
+                        Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                        Err(_) => break,
+                    },
+                };
+                let Some(pattern) = hears(&channel) else { continue };
+                let msg = PubSubMessage {
+                    channel,
+                    pattern,
+                    payload: Value::Str(text),
+                    received: chrono::Local::now(),
+                };
+                if tx.send(Ok(msg)).await.is_err() {
+                    break;
+                }
+            }
+        });
+        Ok(rx)
+    }
+
+    async fn publish(&self, channel: String, message: String) -> Result<u64, DbError> {
+        if self.conn.db_type.engine() != Engine::Redis {
+            return Err(DbError::new("this driver has no Pub/Sub"));
+        }
+        Ok(self.pubsub.send((channel, message)).unwrap_or(0) as u64)
     }
 }
 

@@ -48,6 +48,10 @@ pub enum DbType {
     FerretDb,
     DocumentDb,
     CosmosDb,
+    // RESP: served by the own Redis client.
+    Valkey,
+    KeyDb,
+    Dragonfly,
 }
 
 /// The wire protocol / driver family a [`DbType`] belongs to. Everything
@@ -68,7 +72,7 @@ pub enum Engine {
 impl DbType {
     /// Every type, in the wizard's order: the base engines, the
     /// wire-compatible products grouped by engine, the stubs last.
-    pub const ALL: [DbType; 23] = [
+    pub const ALL: [DbType; 26] = [
         DbType::PostgreSql,
         DbType::MySql,
         DbType::MariaDb,
@@ -90,6 +94,9 @@ impl DbType {
         DbType::DocumentDb,
         DbType::CosmosDb,
         DbType::Redis,
+        DbType::Valkey,
+        DbType::KeyDb,
+        DbType::Dragonfly,
         DbType::Cassandra,
         DbType::ScyllaDb,
     ];
@@ -125,7 +132,7 @@ impl DbType {
                 Engine::Mongo
             }
             DbType::ClickHouse => Engine::ClickHouse,
-            DbType::Redis => Engine::Redis,
+            DbType::Redis | DbType::Valkey | DbType::KeyDb | DbType::Dragonfly => Engine::Redis,
             DbType::Cassandra | DbType::ScyllaDb => Engine::Cassandra,
         }
     }
@@ -169,6 +176,9 @@ impl DbType {
             DbType::FerretDb => "FerretDB",
             DbType::DocumentDb => "Amazon DocumentDB",
             DbType::CosmosDb => "Azure Cosmos DB",
+            DbType::Valkey => "Valkey",
+            DbType::KeyDb => "KeyDB",
+            DbType::Dragonfly => "Dragonfly",
         }
     }
 
@@ -199,6 +209,9 @@ impl DbType {
             DbType::FerretDb => 0x3BA0D8,
             DbType::DocumentDb => 0xC925D1,
             DbType::CosmosDb => 0x0078D4,
+            DbType::Valkey => 0x6983FF,
+            DbType::KeyDb => 0xE8392C,
+            DbType::Dragonfly => 0x8B5CF6,
         }
     }
 
@@ -230,6 +243,9 @@ impl DbType {
             DbType::YugabyteDb => "brand/yugabytedb.svg",
             DbType::StarRocks => "brand/starrocks.svg",
             DbType::CosmosDb => "brand/azurecosmosdb.svg",
+            DbType::Valkey => "brand/valkey.svg",
+            DbType::KeyDb => "brand/keydb.svg",
+            DbType::Dragonfly => "brand/dragonfly.svg",
         }
     }
 
@@ -238,7 +254,7 @@ impl DbType {
             DbType::Sqlite => 0,
             // The HTTP interface (drivers/clickhouse.rs); TLS is 8443.
             DbType::ClickHouse => 8123,
-            DbType::Redis => 6379,
+            DbType::Redis | DbType::Valkey | DbType::KeyDb | DbType::Dragonfly => 6379,
             DbType::Cassandra | DbType::ScyllaDb => 9042,
             DbType::CockroachDb => 26257,
             DbType::YugabyteDb => 5433,
@@ -262,7 +278,9 @@ impl DbType {
             DbType::MySql => "mysql://user:password@localhost:3306/database",
             DbType::Sqlite => "sqlite:///path/to/file.db",
             DbType::MongoDb => "mongodb+srv://user:password@cluster0.xxxxx.mongodb.net/database",
-            DbType::Redis => "redis://localhost:6379",
+            DbType::Redis => "redis://default:password@localhost:6379/0",
+            DbType::Valkey => "valkey://default:password@localhost:6379/0",
+            DbType::KeyDb | DbType::Dragonfly => "redis://default:password@localhost:6379/0",
             DbType::MariaDb => "mariadb://user:password@localhost:3306/database",
             DbType::ClickHouse => "clickhouse://user:password@localhost:8123/database",
             DbType::Cassandra => "cassandra://user:password@localhost:9042/keyspace",
@@ -487,6 +505,8 @@ pub const SECRET_MASK: &str = "••••••";
 const SECRET_PARAMS: &[&str] = &[
     "password", "passwd", "pwd", "pass", "sslpassword", "secret", "token",
     "access_token", "auth_token", "api_key", "apikey",
+    // Redis Sentinel's own credentials (drivers/redis/target.rs).
+    "sentinel_password", "sentinelpassword",
 ];
 
 fn is_secret_param(key: &str) -> bool {

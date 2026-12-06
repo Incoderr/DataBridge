@@ -35,6 +35,7 @@ use crate::ui::diagram::SchemaDiagram;
 use crate::ui::keymap;
 use crate::ui::nav_tree::{SelectedPath, TreeRow};
 use crate::ui::panes::WorkspacePanel;
+use crate::ui::pubsub::PubSubView;
 use crate::ui::query::QueryView;
 use crate::ui::theme;
 use crate::ui::update::UpdateState;
@@ -104,6 +105,7 @@ pub enum WorkspaceView {
     Records(Entity<RecordsView>),
     Diagram(Entity<SchemaDiagram>),
     Query(Entity<QueryView>),
+    PubSub(Entity<PubSubView>),
 }
 
 pub struct DataBridge {
@@ -368,6 +370,30 @@ impl DataBridge {
         }
     }
 
+    /// Open the connection's Pub/Sub tab (Redis; one per connection).
+    pub fn open_pubsub(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(conn) = self.active_conn.clone() else {
+            return;
+        };
+        let id = format!("{}:__pubsub__", conn.id);
+        if let Some(ix) = self.tabs.iter().position(|t| t.id == id) {
+            self.set_active(ix, window, cx);
+        } else {
+            self.tabs.push(OpenTab {
+                id,
+                schema: String::new(),
+                kind: TabKind::PubSub,
+            });
+            let ix = self.tabs.len() - 1;
+            self.set_active(ix, window, cx);
+        }
+    }
+
+    /// Whether the active connection has Pub/Sub (Redis and its kin).
+    pub fn has_pubsub(&self) -> bool {
+        self.active_conn.as_ref().is_some_and(|c| c.db_type.engine() == Engine::Redis)
+    }
+
     /// Open a new SQL editor tab (Stage 5). Multiple tabs are allowed —
     /// each gets its own editor state, like DataGrip consoles.
     pub fn open_query_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -480,10 +506,12 @@ impl DataBridge {
             TabKind::Sql(ref seed) => WorkspaceView::Query(cx.new(|cx| {
                 QueryView::new(conn, session, seed.clone(), app.clone(), window, cx)
             })),
+            TabKind::PubSub => WorkspaceView::PubSub(cx.new(|cx| PubSubView::new(session, window, cx))),
         };
         let title: SharedString = match &tab.kind {
             TabKind::Records(meta) => meta.name.clone().into(),
             TabKind::Diagram => format!("{} · {}", tab.schema, tr!("app.tab_diagram")).into(),
+            TabKind::PubSub => tr!("pubsub.tab"),
             TabKind::Sql(_) => {
                 let n = tab.id.rsplit("__query__").next().unwrap_or("1").to_string();
                 tr!("app.tab_query", n = n)
@@ -493,6 +521,7 @@ impl DataBridge {
             WorkspaceView::Records(v) => v.clone().into(),
             WorkspaceView::Diagram(v) => v.clone().into(),
             WorkspaceView::Query(v) => v.clone().into(),
+            WorkspaceView::PubSub(v) => v.clone().into(),
         };
         let panel = cx.new(|cx| WorkspacePanel::new(tab.id.clone(), title, content, app, cx));
         // The group of the tab that was active before this one.
@@ -694,8 +723,8 @@ impl DataBridge {
             Some(WorkspaceView::Diagram(d)) => {
                 d.update(cx, |v, cx| v.reload(cx));
             }
-            // The query tab re-runs via its own Run button.
-            Some(WorkspaceView::Query(_)) => {}
+            // The query tab re-runs via its own Run button; Pub/Sub is live.
+            Some(WorkspaceView::Query(_) | WorkspaceView::PubSub(_)) => {}
             None => {}
         }
     }
@@ -956,7 +985,7 @@ impl DataBridge {
             .and_then(|t| match &t.kind {
                 TabKind::Records(meta) => Some((t.schema.clone(), meta.name.clone())),
                 // Diagram and query tabs highlight nothing.
-                TabKind::Diagram | TabKind::Sql(_) => None,
+                TabKind::Diagram | TabKind::Sql(_) | TabKind::PubSub => None,
             })
     }
 
@@ -2009,6 +2038,18 @@ fn splitter(id: &'static str, active: bool, p: &theme::Palette) -> gpui::Statefu
 /// The starter query of a table. Names come from introspection and are
 /// always quoted (keywords, mixed case), per dialect.
 fn select_template(t: DbType, schema: &str, name: &str) -> String {
+    if t.engine() == Engine::Redis {
+        // redis-cli lines: the table is a SCAN pattern in database `dbN`.
+        let db = schema.strip_prefix("db").unwrap_or(schema);
+        let bare = !name.is_empty()
+            && !name.contains(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | '\\'));
+        let arg = if bare {
+            name.to_string()
+        } else {
+            format!("\"{}\"", name.replace('\\', "\\\\").replace('"', "\\\""))
+        };
+        return format!("SELECT {db}\nSCAN 0 MATCH {arg} COUNT 100");
+    }
     let quote = |s: &str| match t.engine() {
         Engine::MySql => format!("`{}`", s.replace('`', "``")),
         Engine::ClickHouse => format!("`{}`", s.replace('\\', "\\\\").replace('`', "\\`")),
@@ -2083,5 +2124,10 @@ mod template_tests {
         assert!(doris.contains("UNIQUE KEY (id)"));
         assert!(create_table_template(DbType::FerretDb, "db").is_none());
         assert_eq!(select_template(DbType::SingleStore, "a", "b"), "SELECT *\nFROM `a`.`b`\nLIMIT 100;");
+        assert_eq!(
+            select_template(DbType::Valkey, "db2", "user:*"),
+            "SELECT 2\nSCAN 0 MATCH user:* COUNT 100"
+        );
+        assert!(create_table_template(DbType::Redis, "db0").is_none());
     }
 }
