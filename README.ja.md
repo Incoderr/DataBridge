@@ -114,21 +114,51 @@ DataBridge は、データベースの管理とデータ操作のためのネイ
 
 ## インストール
 
+すべてのファイルは[最新リリース](https://github.com/Incoderr/DataBridge/releases/latest)にあります。
+`<バージョン>` はバージョン番号です（例：`0.9.0`）。
+
+> **テストは Windows x64 でのみ行っています。** Windows arm64、macOS、
+> Linux 向けのビルドは CI で自動的に作成され、ユニットテストに合格して
+> いますが、手動では確認していません。起動しない場合は
+> [報告してください](https://github.com/Incoderr/DataBridge/issues)。
+
 ### Windows
 
-[最新リリース](https://github.com/Incoderr/DataBridge/releases/latest)のファイル：
+| ビルド | インストーラー | ポータブル版 |
+|---|---|---|
+| x64（64 ビット Intel/AMD） | `DataBridge-Setup-x64.exe` | `databridge-<バージョン>-windows-x64-portable.zip` |
+| arm64（Snapdragon などの ARM PC） | `DataBridge-Setup-arm64.exe` | `databridge-<バージョン>-windows-arm64-portable.zip` |
 
-| ファイル | 説明 |
-|---|---|
-| `DataBridge-Setup-x64.exe` | **推奨。** 現在のユーザー向けのインストーラーで、管理者権限は不要です。スタートメニューのショートカットとアンインストーラーを作成し、アプリ内からのアップデートに対応します。 |
-| `databridge-<バージョン>-windows-x64.zip` | ポータブル版：インストール不要の単一実行ファイル。 |
+インストーラーは現在のユーザー向けに管理者権限なしでインストールし、
+スタートメニューのショートカットとアンインストーラーを作成し、アプリ内
+からのアップデートに対応します。ポータブル版はインストール不要の単一
+実行ファイルです。インストーラーにはチェックサム入りの `.sha256`
+ファイルが付属します。ファイルにはデジタル署名がないため、SmartScreen
+が起動の確認を求めることがあります。
 
-インストーラーにはチェックサム入りの `.sha256` ファイルが付属します。
+### macOS
 
-### macOS と Linux
+| ビルド | ファイル | 備考 |
+|---|---|---|
+| アプリ、ユニバーサル（Apple シリコン + Intel） | `databridge-<バージョン>-macos-universal.dmg` | Apple の署名・公証なし |
 
-ビルド済みのバイナリはまだありません。ソースからビルドして実行して
-ください（下記参照）。
+macOS 11 以降が必要です。初回起動時は、アプリを右クリック →「開く」で
+開くか、「システム設定」→「プライバシーとセキュリティ」で許可して
+ください。
+
+### Linux
+
+| 形式 | x86_64 | aarch64 (ARM64) | 備考 |
+|---|---|---|---|
+| AppImage | `databridge-<バージョン>-linux-x86_64.AppImage` | `databridge-<バージョン>-linux-aarch64.AppImage` | どこでも動作：`chmod +x` して実行 |
+| Debian / Ubuntu | `databridge-<バージョン>-linux-x86_64.deb` | `databridge-<バージョン>-linux-aarch64.deb` | `sudo apt install ./<ファイル>` |
+| Fedora / RHEL / openSUSE | `databridge-<バージョン>-linux-x86_64.rpm` | `databridge-<バージョン>-linux-aarch64.rpm` | `sudo dnf install ./<ファイル>` |
+| アーカイブ | `databridge-<バージョン>-linux-x86_64.tar.gz` | `databridge-<バージョン>-linux-aarch64.tar.gz` | 任意の場所に展開 |
+
+Ubuntu 22.04 でビルドされており、glibc 2.35 以降が必要です。Vulkan 対応の
+グラフィックドライバーと X11 または Wayland が必要です。
+
+全ファイルのチェックサムはリリース内の `SHA256SUMS.txt` にあります。
 
 ## ソースからのビルド
 

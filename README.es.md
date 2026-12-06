@@ -119,21 +119,52 @@ cancelación de consultas, estimación de filas.
 
 ## Instalación
 
+Todos los archivos están en la [última versión](https://github.com/Incoderr/DataBridge/releases/latest).
+`<versión>` es el número de versión, por ejemplo `0.9.0`.
+
+> **Probado solo en Windows x64.** Las compilaciones para Windows arm64,
+> macOS y Linux se generan automáticamente y pasan las pruebas unitarias
+> en CI, pero no se han probado a mano. Si algo no arranca, por favor
+> [infórmelo](https://github.com/Incoderr/DataBridge/issues).
+
 ### Windows
 
-Archivos de la [última versión](https://github.com/Incoderr/DataBridge/releases/latest):
+| Compilación | Instalador | Versión portátil |
+|---|---|---|
+| x64 (Intel/AMD de 64 bits) | `DataBridge-Setup-x64.exe` | `databridge-<versión>-windows-x64-portable.zip` |
+| arm64 (Snapdragon y otros PC ARM) | `DataBridge-Setup-arm64.exe` | `databridge-<versión>-windows-arm64-portable.zip` |
 
-| Archivo | Descripción |
-|---|---|
-| `DataBridge-Setup-x64.exe` | **Recomendado.** Instalador para el usuario actual, sin permisos de administrador. Crea un acceso directo en el menú Inicio y un desinstalador, y admite actualizaciones desde la aplicación. |
-| `databridge-<versión>-windows-x64.zip` | Versión portátil: un único ejecutable, sin instalación. |
+El instalador instala el programa para el usuario actual sin permisos de
+administrador, crea un acceso directo en el menú Inicio y un
+desinstalador, y admite actualizaciones desde la aplicación. La versión
+portátil es un único ejecutable sin instalación. Los instaladores
+incluyen archivos `.sha256` con la suma de comprobación. Los archivos no
+tienen firma digital: SmartScreen puede pedir que confirme la ejecución.
 
-El instalador incluye un archivo `.sha256` con la suma de comprobación.
+### macOS
 
-### macOS y Linux
+| Compilación | Archivo | Nota |
+|---|---|---|
+| Aplicación, universal (Apple silicon + Intel) | `databridge-<versión>-macos-universal.dmg` | Sin firma de Apple ni notarización |
 
-Todavía no hay compilaciones listas. Compile y ejecute desde el código
-fuente (ver abajo).
+Requiere macOS 11 o posterior. En el primer inicio, abra la aplicación
+con clic derecho → «Abrir» o permítala en «Ajustes del Sistema» →
+«Privacidad y seguridad».
+
+### Linux
+
+| Formato | x86_64 | aarch64 (ARM64) | Nota |
+|---|---|---|---|
+| AppImage | `databridge-<versión>-linux-x86_64.AppImage` | `databridge-<versión>-linux-aarch64.AppImage` | Funciona en cualquier sitio: `chmod +x` y ejecutar |
+| Debian / Ubuntu | `databridge-<versión>-linux-x86_64.deb` | `databridge-<versión>-linux-aarch64.deb` | `sudo apt install ./<archivo>` |
+| Fedora / RHEL / openSUSE | `databridge-<versión>-linux-x86_64.rpm` | `databridge-<versión>-linux-aarch64.rpm` | `sudo dnf install ./<archivo>` |
+| Archivo comprimido | `databridge-<versión>-linux-x86_64.tar.gz` | `databridge-<versión>-linux-aarch64.tar.gz` | Descomprimir en cualquier lugar |
+
+Compilado en Ubuntu 22.04; requiere glibc 2.35 o posterior. Necesita un
+controlador gráfico con Vulkan y X11 o Wayland.
+
+Las sumas de comprobación de todos los archivos están en
+`SHA256SUMS.txt` en la versión.
 
 ## Compilar desde el código fuente
 

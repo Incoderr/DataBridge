@@ -103,20 +103,46 @@ SQL 编辑器。密钥只保存在本机；没有遥测，也不需要账号。A
 
 ## 安装
 
+所有文件都在[最新版本](https://github.com/Incoderr/DataBridge/releases/latest)中。
+`<版本>` 是版本号，例如 `0.9.0`。
+
+> **仅在 Windows x64 上测试过。** Windows arm64、macOS 和 Linux 版本由
+> CI 自动构建并通过单元测试，但未经人工测试。如果无法启动，请
+> [反馈问题](https://github.com/Incoderr/DataBridge/issues)。
+
 ### Windows
 
-[最新版本](https://github.com/Incoderr/DataBridge/releases/latest)中的文件：
+| 版本 | 安装程序 | 便携版 |
+|---|---|---|
+| x64（64 位 Intel/AMD） | `DataBridge-Setup-x64.exe` | `databridge-<版本>-windows-x64-portable.zip` |
+| arm64（骁龙及其他 ARM 电脑） | `DataBridge-Setup-arm64.exe` | `databridge-<版本>-windows-arm64-portable.zip` |
 
-| 文件 | 说明 |
-|---|---|
-| `DataBridge-Setup-x64.exe` | **推荐。** 面向当前用户的安装程序，无需管理员权限。创建开始菜单快捷方式和卸载程序，支持在应用内更新。 |
-| `databridge-<版本>-windows-x64.zip` | 便携版：单个可执行文件，无需安装。 |
+安装程序为当前用户安装，无需管理员权限，创建开始菜单快捷方式和卸载程序，
+支持在应用内更新。便携版是单个可执行文件，无需安装。安装程序附带包含校验和
+的 `.sha256` 文件。文件没有数字签名：SmartScreen 可能会要求确认运行。
 
-安装程序附带一个包含校验和的 `.sha256` 文件。
+### macOS
 
-### macOS 和 Linux
+| 版本 | 文件 | 说明 |
+|---|---|---|
+| 应用，通用版（Apple 芯片 + Intel） | `databridge-<版本>-macos-universal.dmg` | 未经 Apple 签名和公证 |
 
-暂无预编译版本。请从源码构建并运行（见下文）。
+需要 macOS 11 或更高版本。首次启动时，请右键点击应用 →“打开”，或在
+“系统设置”→“隐私与安全性”中允许运行。
+
+### Linux
+
+| 格式 | x86_64 | aarch64 (ARM64) | 说明 |
+|---|---|---|---|
+| AppImage | `databridge-<版本>-linux-x86_64.AppImage` | `databridge-<版本>-linux-aarch64.AppImage` | 随处运行：`chmod +x` 后运行 |
+| Debian / Ubuntu | `databridge-<版本>-linux-x86_64.deb` | `databridge-<版本>-linux-aarch64.deb` | `sudo apt install ./<文件>` |
+| Fedora / RHEL / openSUSE | `databridge-<版本>-linux-x86_64.rpm` | `databridge-<版本>-linux-aarch64.rpm` | `sudo dnf install ./<文件>` |
+| 压缩包 | `databridge-<版本>-linux-x86_64.tar.gz` | `databridge-<版本>-linux-aarch64.tar.gz` | 解压到任意位置 |
+
+在 Ubuntu 22.04 上构建，需要 glibc 2.35 或更高版本。需要支持 Vulkan 的
+显卡驱动以及 X11 或 Wayland。
+
+所有文件的校验和见版本中的 `SHA256SUMS.txt`。
 
 ## 从源码构建
 

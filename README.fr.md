@@ -123,22 +123,53 @@ requêtes, estimation du nombre de lignes.
 
 ## Installation
 
+Tous les fichiers sont dans la [dernière version](https://github.com/Incoderr/DataBridge/releases/latest).
+`<version>` est le numéro de version, par exemple `0.9.0`.
+
+> **Testé uniquement sous Windows x64.** Les versions pour Windows arm64,
+> macOS et Linux sont compilées automatiquement et passent les tests
+> unitaires en CI, mais n’ont pas été testées à la main. Si quelque chose
+> ne démarre pas, merci de le [signaler](https://github.com/Incoderr/DataBridge/issues).
+
 ### Windows
 
-Fichiers de la [dernière version](https://github.com/Incoderr/DataBridge/releases/latest) :
+| Version | Installateur | Version portable |
+|---|---|---|
+| x64 (Intel/AMD 64 bits) | `DataBridge-Setup-x64.exe` | `databridge-<version>-windows-x64-portable.zip` |
+| arm64 (Snapdragon et autres PC ARM) | `DataBridge-Setup-arm64.exe` | `databridge-<version>-windows-arm64-portable.zip` |
 
-| Fichier | Description |
-|---|---|
-| `DataBridge-Setup-x64.exe` | **Recommandé.** Installateur pour l’utilisateur courant, sans droits administrateur. Crée un raccourci dans le menu Démarrer et un programme de désinstallation, prend en charge les mises à jour depuis l’application. |
-| `databridge-<version>-windows-x64.zip` | Version portable : un seul exécutable, sans installation. |
+L’installateur installe le programme pour l’utilisateur courant sans
+droits administrateur, crée un raccourci dans le menu Démarrer et un
+programme de désinstallation, et prend en charge les mises à jour depuis
+l’application. La version portable est un seul exécutable, sans
+installation. Les installateurs sont accompagnés de fichiers `.sha256`
+avec leur somme de contrôle. Les fichiers ne sont pas signés
+numériquement : SmartScreen peut demander de confirmer le lancement.
 
-L’installateur est accompagné d’un fichier `.sha256` avec sa somme de
-contrôle.
+### macOS
 
-### macOS et Linux
+| Version | Fichier | Remarque |
+|---|---|---|
+| Application, universelle (Apple silicon + Intel) | `databridge-<version>-macos-universal.dmg` | Sans signature Apple ni notarisation |
 
-Pas encore de binaires prêts à l’emploi. Compilez et lancez depuis les
-sources (voir ci-dessous).
+Nécessite macOS 11 ou plus récent. Au premier lancement, ouvrez
+l’application par clic droit → « Ouvrir » ou autorisez-la dans
+« Réglages Système » → « Confidentialité et sécurité ».
+
+### Linux
+
+| Format | x86_64 | aarch64 (ARM64) | Remarque |
+|---|---|---|---|
+| AppImage | `databridge-<version>-linux-x86_64.AppImage` | `databridge-<version>-linux-aarch64.AppImage` | Fonctionne partout : `chmod +x` puis lancer |
+| Debian / Ubuntu | `databridge-<version>-linux-x86_64.deb` | `databridge-<version>-linux-aarch64.deb` | `sudo apt install ./<fichier>` |
+| Fedora / RHEL / openSUSE | `databridge-<version>-linux-x86_64.rpm` | `databridge-<version>-linux-aarch64.rpm` | `sudo dnf install ./<fichier>` |
+| Archive | `databridge-<version>-linux-x86_64.tar.gz` | `databridge-<version>-linux-aarch64.tar.gz` | À décompresser n’importe où |
+
+Compilé sous Ubuntu 22.04 ; nécessite glibc 2.35 ou plus récent. Requiert
+un pilote graphique Vulkan et X11 ou Wayland.
+
+Les sommes de contrôle de tous les fichiers sont dans `SHA256SUMS.txt`
+dans la version.
 
 ## Compiler depuis les sources
 

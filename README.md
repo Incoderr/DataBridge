@@ -113,20 +113,51 @@ differences: system schemas, catalogs, query cancellation, row estimates.
 
 ## Installation
 
+All files are in the [latest release](https://github.com/Incoderr/DataBridge/releases/latest).
+`<version>` is the version number, for example `0.9.0`.
+
+> **Tested on Windows x64 only.** The Windows arm64, macOS and Linux
+> builds are produced automatically and pass the unit tests in CI, but
+> have not been tested by hand. If something does not start, please
+> [report it](https://github.com/Incoderr/DataBridge/issues).
+
 ### Windows
 
-Files from the [latest release](https://github.com/Incoderr/DataBridge/releases/latest):
+| Build | Installer | Portable |
+|---|---|---|
+| x64 (64-bit Intel/AMD) | `DataBridge-Setup-x64.exe` | `databridge-<version>-windows-x64-portable.zip` |
+| arm64 (Snapdragon and other ARM PCs) | `DataBridge-Setup-arm64.exe` | `databridge-<version>-windows-arm64-portable.zip` |
 
-| File | Description |
-|---|---|
-| `DataBridge-Setup-x64.exe` | **Recommended.** Per-user installer, no admin rights needed. Adds a Start menu shortcut and an uninstaller, supports in-app updates. |
-| `databridge-<version>-windows-x64.zip` | Portable: a single executable, no installation. |
+The installer installs the app for the current user without admin
+rights, adds a Start menu shortcut and an uninstaller, and supports
+in-app updates. The portable version is a single executable with no
+installation. The installers come with `.sha256` checksum files. The
+files are not digitally signed: SmartScreen may ask you to confirm the
+launch.
 
-The installer comes with a `.sha256` checksum file.
+### macOS
 
-### macOS and Linux
+| Build | File | Note |
+|---|---|---|
+| App, universal (Apple silicon + Intel) | `databridge-<version>-macos-universal.dmg` | Not signed or notarized by Apple |
 
-No prebuilt binaries yet. Build and run from source (see below).
+Requires macOS 11 or later. On first launch, open the app with
+right-click → "Open", or allow it in System Settings → Privacy &
+Security.
+
+### Linux
+
+| Format | x86_64 | aarch64 (ARM64) | Note |
+|---|---|---|---|
+| AppImage | `databridge-<version>-linux-x86_64.AppImage` | `databridge-<version>-linux-aarch64.AppImage` | Runs anywhere: `chmod +x` and run |
+| Debian / Ubuntu | `databridge-<version>-linux-x86_64.deb` | `databridge-<version>-linux-aarch64.deb` | `sudo apt install ./<file>` |
+| Fedora / RHEL / openSUSE | `databridge-<version>-linux-x86_64.rpm` | `databridge-<version>-linux-aarch64.rpm` | `sudo dnf install ./<file>` |
+| Archive | `databridge-<version>-linux-x86_64.tar.gz` | `databridge-<version>-linux-aarch64.tar.gz` | Unpack anywhere |
+
+Built on Ubuntu 22.04; requires glibc 2.35 or later. Needs a Vulkan
+graphics driver and X11 or Wayland.
+
+Checksums for all files are in `SHA256SUMS.txt` in the release.
 
 ## Building from source
 
