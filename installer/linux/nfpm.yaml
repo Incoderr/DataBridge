@@ -1,9 +1,9 @@
-# .deb / .rpm manifest for nfpm (installer/package-linux.sh sets VERSION,
-# NFPM_ARCH and TREE, the staged /usr tree).
+# .deb / .rpm manifest for nfpm. installer/package-linux.sh replaces
+# @VERSION@, @NFPM_ARCH@ and @TREE@ (the staged /usr tree) before use.
 name: databridge
-arch: ${NFPM_ARCH}
+arch: @NFPM_ARCH@
 platform: linux
-version: ${VERSION}
+version: @VERSION@
 section: database
 priority: optional
 maintainer: Incoderr <https://github.com/Incoderr>
@@ -15,7 +15,7 @@ vendor: Incoderr
 homepage: https://github.com/Incoderr/DataBridge
 
 contents:
-  - src: ${TREE}/usr/
+  - src: @TREE@/usr/
     dst: /usr/
     type: tree
 

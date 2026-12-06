@@ -48,11 +48,12 @@ cp "$ICONS/256.png" "$TAR/databridge.png"
 cp "$ROOT/README.md" "$TAR/"
 tar -C "$WORK" -czf "$DIST/$NAME.tar.gz" "$NAME"
 
-# deb + rpm.
-export VERSION TREE
-export NFPM_ARCH="$([ "$ARCH" = x86_64 ] && echo amd64 || echo arm64)"
-nfpm package --config "$ROOT/installer/linux/nfpm.yaml" --packager deb --target "$DIST/$NAME.deb"
-nfpm package --config "$ROOT/installer/linux/nfpm.yaml" --packager rpm --target "$DIST/$NAME.rpm"
+# deb + rpm. nfpm expands ${VAR} in version/arch but not in content paths,
+# so the manifest is rendered here first.
+NFPM_ARCH="$([ "$ARCH" = x86_64 ] && echo amd64 || echo arm64)"
+sed -e "s|@VERSION@|$VERSION|g" -e "s|@NFPM_ARCH@|$NFPM_ARCH|g" -e "s|@TREE@|$TREE|g" "$ROOT/installer/linux/nfpm.yaml" > "$WORK/nfpm.yaml"
+nfpm package --config "$WORK/nfpm.yaml" --packager deb --target "$DIST/$NAME.deb"
+nfpm package --config "$WORK/nfpm.yaml" --packager rpm --target "$DIST/$NAME.rpm"
 
 # AppImage: the same tree as an AppDir.
 APPDIR="$WORK/DataBridge.AppDir"
