@@ -789,25 +789,31 @@ mod key_tests {
         cx.read(|cx| state.read(cx).text().to_string())
     }
 
+    /// Keystrokes as the keymap binds them here: `secondary-` is Cmd on
+    /// macOS, Ctrl elsewhere.
+    fn k(keys: &str) -> String {
+        keys.replace("ctrl-", if cfg!(target_os = "macos") { "cmd-" } else { "ctrl-" })
+    }
+
     #[gpui::test]
     fn jetbrains_keys(cx: &mut TestAppContext) {
         let (state, runs, cx) = setup(Preset::JetBrains, "select 1", cx);
-        cx.simulate_keystrokes("ctrl-enter");
+        cx.simulate_keystrokes(&k("ctrl-enter"));
         assert_eq!((text(&state, cx), runs.get()), ("select 1".into(), 1));
         cx.simulate_keystrokes("f5");
         assert_eq!(runs.get(), 2);
-        cx.simulate_keystrokes("ctrl-/");
+        cx.simulate_keystrokes(&k("ctrl-/"));
         assert_eq!(text(&state, cx), "-- select 1");
-        cx.simulate_keystrokes("ctrl-d");
+        cx.simulate_keystrokes(&k("ctrl-d"));
         assert_eq!(text(&state, cx), "-- select 1
 -- select 1");
-        cx.simulate_keystrokes("ctrl-y");
+        cx.simulate_keystrokes(&k("ctrl-y"));
         assert_eq!(text(&state, cx), "-- select 1");
         // Undo / redo stay usable (redo moved to Ctrl+Shift+Z).
-        cx.simulate_keystrokes("ctrl-z");
+        cx.simulate_keystrokes(&k("ctrl-z"));
         assert_eq!(text(&state, cx), "-- select 1
 -- select 1");
-        cx.simulate_keystrokes("ctrl-shift-z");
+        cx.simulate_keystrokes(&k("ctrl-shift-z"));
         assert_eq!(text(&state, cx), "-- select 1");
     }
 
@@ -815,7 +821,7 @@ mod key_tests {
     fn vscode_keys(cx: &mut TestAppContext) {
         let (state, runs, cx) = setup(Preset::VsCode, "select 1", cx);
         // Ctrl+Enter starts a new line below, F5 runs.
-        cx.simulate_keystrokes("ctrl-enter");
+        cx.simulate_keystrokes(&k("ctrl-enter"));
         assert_eq!((text(&state, cx), runs.get()), ("select 1
 ".into(), 0));
         cx.simulate_keystrokes("f5");

@@ -414,15 +414,17 @@ mod tests {
 
     #[test]
     fn picks_assets_of_a_newer_release() {
-        let sum = format!("{SETUP_ASSET}.sha256");
+        // The installer of this build's CPU (arm64 runners pick the arm64 one).
+        let other = if setup_asset() == SETUP_ASSET { SETUP_ASSET_ARM64 } else { SETUP_ASSET };
+        let sum = format!("{}.sha256", setup_asset());
         let legacy_sum = format!("{LEGACY_ASSET}.sha256");
         let r = newer_release(
-            gh("v0.5.0", &["x.zip", SETUP_ASSET, &sum, LEGACY_ASSET, &legacy_sum]),
+            gh("v0.5.0", &["x.zip", other, setup_asset(), &sum, LEGACY_ASSET, &legacy_sum]),
             "0.4.0",
         )
         .unwrap();
         assert_eq!(r.version, "0.5.0");
-        assert_eq!(r.setup_url.as_deref(), Some(format!("https://dl/{SETUP_ASSET}").as_str()));
+        assert_eq!(r.setup_url.as_deref(), Some(format!("https://dl/{}", setup_asset()).as_str()));
         assert_eq!(r.sha256_url.as_deref(), Some(format!("https://dl/{sum}").as_str()));
         // Releases without an installer are offered as a page link only.
         let r = newer_release(gh("v0.4.0", &["x.zip", LEGACY_ASSET, &legacy_sum]), "0.2.0").unwrap();
