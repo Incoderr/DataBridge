@@ -7,7 +7,7 @@
 **Un client natif pour les bases de données.**
 
 Explorateur de schémas, édition des données, éditeur SQL et assistant IA
-dans une seule application. 20 bases de données prises en charge. Écrit en
+dans une seule application. 26 bases de données prises en charge. Écrit en
 Rust.
 
 [![Dernière version](https://img.shields.io/github/v/release/Incoderr/DataBridge?label=version&color=3E8BFF)](https://github.com/Incoderr/DataBridge/releases/latest)
@@ -55,6 +55,9 @@ compris les modèles locaux.
   disposition automatique, mise en évidence des liens, déplacement et zoom.
 - Pour MongoDB, les champs des collections sont déduits des documents en
   l’absence de schéma.
+- Pour Redis, les clés sont regroupées en tables par préfixe (`user:*`) avec
+  type, TTL, taille et valeur ; un onglet Pub/Sub s’abonne aux canaux et aux
+  motifs et publie des messages.
 
 ### Travailler avec les données
 
@@ -116,6 +119,8 @@ compris les modèles locaux.
 | **SQLite** | SQLite |
 | **MongoDB** | MongoDB, FerretDB, Amazon DocumentDB, Azure Cosmos DB (API MongoDB) |
 | **ClickHouse** | ClickHouse (interface HTTP) |
+| **Redis** | Redis, Valkey, KeyDB, Dragonfly (serveur unique, Cluster, Sentinel) |
+| **Cassandra** | Apache Cassandra, ScyllaDB (protocole natif CQL) |
 
 Les produits compatibles passent par le pilote de leur moteur, qui tient
 compte de leurs particularités : schémas système, catalogues, annulation des
@@ -124,7 +129,7 @@ requêtes, estimation du nombre de lignes.
 ## Installation
 
 Tous les fichiers sont dans la [dernière version](https://github.com/Incoderr/DataBridge/releases/latest).
-`<version>` est le numéro de version, par exemple `0.9.0`.
+`<version>` est le numéro de version, par exemple `0.10.0`.
 
 > **Testé uniquement sous Windows x64.** Les versions pour Windows arm64,
 > macOS et Linux sont compilées automatiquement et passent les tests

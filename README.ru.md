@@ -7,7 +7,7 @@
 **Нативный клиент для работы с базами данных.**
 
 Просмотр схем, редактирование данных, SQL-редактор и ИИ-ассистент в одном
-приложении. Поддержка 20 СУБД. Написан на Rust.
+приложении. Поддержка 26 СУБД. Написан на Rust.
 
 [![Последний релиз](https://img.shields.io/github/v/release/Incoderr/DataBridge?label=релиз&color=3E8BFF)](https://github.com/Incoderr/DataBridge/releases/latest)
 [![Сборка Windows](https://img.shields.io/github/actions/workflow/status/Incoderr/DataBridge/windows.yml?label=сборка)](https://github.com/Incoderr/DataBridge/actions/workflows/windows.yml)
@@ -52,6 +52,9 @@ OpenAI-совместимым сервером, включая локальны�
   раскладкой, подсветкой связей, перемещением и масштабированием.
 - Для MongoDB колонки коллекций определяются по документам при отсутствии
   схемы.
+- Для Redis ключи группируются в таблицы по префиксу (`user:*`) с типом,
+  TTL, размером и значением; вкладка Pub/Sub подписывается на каналы и
+  шаблоны и публикует сообщения.
 
 ### Работа с данными
 
@@ -107,6 +110,8 @@ OpenAI-совместимым сервером, включая локальны�
 | **SQLite** | SQLite |
 | **MongoDB** | MongoDB, FerretDB, Amazon DocumentDB, Azure Cosmos DB (MongoDB API) |
 | **ClickHouse** | ClickHouse (HTTP-интерфейс) |
+| **Redis** | Redis, Valkey, KeyDB, Dragonfly (одиночный сервер, Cluster, Sentinel) |
+| **Cassandra** | Apache Cassandra, ScyllaDB (нативный протокол CQL) |
 
 Совместимые продукты работают через драйвер соответствующего движка с учётом
 их особенностей: системные схемы, каталоги, отмена запросов, оценка числа
@@ -115,7 +120,7 @@ OpenAI-совместимым сервером, включая локальны�
 ## Установка
 
 Все файлы лежат в [последнем релизе](https://github.com/Incoderr/DataBridge/releases/latest).
-`<версия>` — номер версии, например `0.9.0`.
+`<версия>` — номер версии, например `0.10.0`.
 
 > **Проверено только на Windows x64.** Сборки для Windows arm64, macOS и
 > Linux собираются автоматически и проходят модульные тесты в CI, но

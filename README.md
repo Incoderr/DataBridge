@@ -7,7 +7,7 @@
 **A native database client.**
 
 Schema browser, data editor, SQL editor and AI assistant in one app.
-20 databases supported. Written in Rust.
+26 databases supported. Written in Rust.
 
 [![Latest release](https://img.shields.io/github/v/release/Incoderr/DataBridge?label=release&color=3E8BFF)](https://github.com/Incoderr/DataBridge/releases/latest)
 [![Windows build](https://img.shields.io/github/actions/workflow/status/Incoderr/DataBridge/windows.yml?label=build)](https://github.com/Incoderr/DataBridge/actions/workflows/windows.yml)
@@ -51,6 +51,9 @@ server, local models included.
   automatic layout, highlighted links, panning and zooming.
 - For MongoDB, collection fields are inferred from documents when there is
   no schema.
+- For Redis, keys are grouped into tables by prefix (`user:*`) with type,
+  TTL, size and value; a Pub/Sub tab subscribes to channels and patterns and
+  publishes messages.
 
 ### Working with data
 
@@ -107,6 +110,8 @@ server, local models included.
 | **SQLite** | SQLite |
 | **MongoDB** | MongoDB, FerretDB, Amazon DocumentDB, Azure Cosmos DB (MongoDB API) |
 | **ClickHouse** | ClickHouse (HTTP interface) |
+| **Redis** | Redis, Valkey, KeyDB, Dragonfly (standalone, Cluster, Sentinel) |
+| **Cassandra** | Apache Cassandra, ScyllaDB (CQL native protocol) |
 
 Compatible products run on their engine's driver, which accounts for their
 differences: system schemas, catalogs, query cancellation, row estimates.
@@ -114,7 +119,7 @@ differences: system schemas, catalogs, query cancellation, row estimates.
 ## Installation
 
 All files are in the [latest release](https://github.com/Incoderr/DataBridge/releases/latest).
-`<version>` is the version number, for example `0.9.0`.
+`<version>` is the version number, for example `0.10.0`.
 
 > **Tested on Windows x64 only.** The Windows arm64, macOS and Linux
 > builds are produced automatically and pass the unit tests in CI, but

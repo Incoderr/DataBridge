@@ -7,7 +7,7 @@
 **Ein nativer Datenbank-Client.**
 
 Schema-Browser, Datenbearbeitung, SQL-Editor und KI-Assistent in einer
-App. Unterstützt 20 Datenbanken. Geschrieben in Rust.
+App. Unterstützt 26 Datenbanken. Geschrieben in Rust.
 
 [![Neueste Version](https://img.shields.io/github/v/release/Incoderr/DataBridge?label=release&color=3E8BFF)](https://github.com/Incoderr/DataBridge/releases/latest)
 [![Windows-Build](https://img.shields.io/github/actions/workflow/status/Incoderr/DataBridge/windows.yml?label=build)](https://github.com/Incoderr/DataBridge/actions/workflows/windows.yml)
@@ -52,6 +52,9 @@ arbeitet mit jedem OpenAI-kompatiblen Server, auch mit lokalen Modellen.
   automatischem Layout, hervorgehobenen Verbindungen, Verschieben und Zoom.
 - Bei MongoDB werden die Felder einer Collection aus den Dokumenten
   ermittelt, wenn es kein Schema gibt.
+- Bei Redis werden Schlüssel nach Präfix (`user:*`) zu Tabellen gruppiert,
+  mit Typ, TTL, Größe und Wert; ein Pub/Sub-Tab abonniert Kanäle und Muster
+  und veröffentlicht Nachrichten.
 
 ### Mit Daten arbeiten
 
@@ -112,6 +115,8 @@ arbeitet mit jedem OpenAI-kompatiblen Server, auch mit lokalen Modellen.
 | **SQLite** | SQLite |
 | **MongoDB** | MongoDB, FerretDB, Amazon DocumentDB, Azure Cosmos DB (MongoDB API) |
 | **ClickHouse** | ClickHouse (HTTP-Schnittstelle) |
+| **Redis** | Redis, Valkey, KeyDB, Dragonfly (Einzelserver, Cluster, Sentinel) |
+| **Cassandra** | Apache Cassandra, ScyllaDB (natives CQL-Protokoll) |
 
 Kompatible Produkte laufen über den Treiber ihrer Engine, der ihre
 Besonderheiten berücksichtigt: Systemschemas, Kataloge, Abbruch von
@@ -120,7 +125,7 @@ Abfragen, Zeilenschätzungen.
 ## Installation
 
 Alle Dateien liegen im [neuesten Release](https://github.com/Incoderr/DataBridge/releases/latest).
-`<version>` ist die Versionsnummer, zum Beispiel `0.9.0`.
+`<version>` ist die Versionsnummer, zum Beispiel `0.10.0`.
 
 > **Nur unter Windows x64 getestet.** Die Builds für Windows arm64, macOS
 > und Linux werden automatisch erstellt und bestehen die Unit-Tests in der

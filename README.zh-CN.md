@@ -6,7 +6,7 @@
 
 **原生数据库客户端。**
 
-架构浏览、数据编辑、SQL 编辑器和 AI 助手集于一个应用。支持 20 种数据库。
+架构浏览、数据编辑、SQL 编辑器和 AI 助手集于一个应用。支持 26 种数据库。
 使用 Rust 编写。
 
 [![最新版本](https://img.shields.io/github/v/release/Incoderr/DataBridge?label=版本&color=3E8BFF)](https://github.com/Incoderr/DataBridge/releases/latest)
@@ -47,6 +47,7 @@ SQL 编辑器。密钥只保存在本机；没有遥测，也不需要账号。A
   包含数千个对象的架构也能快速浏览。
 - 关系图：在交互式画布上展示外键，自动布局，高亮关联，支持拖动和缩放。
 - 对于 MongoDB，在没有架构时根据文档推断集合的字段。
+- 对于 Redis，键按前缀（`user:*`）分组为表，显示类型、TTL、大小和值；Pub/Sub 标签页可订阅频道和模式并发布消息。
 
 ### 处理数据
 
@@ -97,6 +98,8 @@ SQL 编辑器。密钥只保存在本机；没有遥测，也不需要账号。A
 | **SQLite** | SQLite |
 | **MongoDB** | MongoDB、FerretDB、Amazon DocumentDB、Azure Cosmos DB（MongoDB API） |
 | **ClickHouse** | ClickHouse（HTTP 接口） |
+| **Redis** | Redis、Valkey、KeyDB、Dragonfly（单机、Cluster、Sentinel） |
+| **Cassandra** | Apache Cassandra、ScyllaDB（CQL 原生协议） |
 
 兼容产品通过对应引擎的驱动运行，并考虑各自的差异：系统架构、目录、
 查询取消、行数估算。
@@ -104,7 +107,7 @@ SQL 编辑器。密钥只保存在本机；没有遥测，也不需要账号。A
 ## 安装
 
 所有文件都在[最新版本](https://github.com/Incoderr/DataBridge/releases/latest)中。
-`<版本>` 是版本号，例如 `0.9.0`。
+`<版本>` 是版本号，例如 `0.10.0`。
 
 > **仅在 Windows x64 上测试过。** Windows arm64、macOS 和 Linux 版本由
 > CI 自动构建并通过单元测试，但未经人工测试。如果无法启动，请

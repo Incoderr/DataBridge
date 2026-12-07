@@ -7,7 +7,7 @@
 **Un cliente nativo de bases de datos.**
 
 Explorador de esquemas, edición de datos, editor SQL y asistente de IA en
-una sola aplicación. Compatible con 20 bases de datos. Escrito en Rust.
+una sola aplicación. Compatible con 26 bases de datos. Escrito en Rust.
 
 [![Última versión](https://img.shields.io/github/v/release/Incoderr/DataBridge?label=versión&color=3E8BFF)](https://github.com/Incoderr/DataBridge/releases/latest)
 [![Compilación Windows](https://img.shields.io/github/actions/workflow/status/Incoderr/DataBridge/windows.yml?label=compilación)](https://github.com/Incoderr/DataBridge/actions/workflows/windows.yml)
@@ -53,6 +53,9 @@ OpenAI, incluidos los modelos locales.
   diseño automático, resaltado de relaciones, desplazamiento y zoom.
 - En MongoDB, los campos de las colecciones se deducen de los documentos
   cuando no hay esquema.
+- En Redis, las claves se agrupan en tablas por prefijo (`user:*`) con tipo,
+  TTL, tamaño y valor; una pestaña Pub/Sub se suscribe a canales y patrones
+  y publica mensajes.
 
 ### Trabajar con datos
 
@@ -112,6 +115,8 @@ OpenAI, incluidos los modelos locales.
 | **SQLite** | SQLite |
 | **MongoDB** | MongoDB, FerretDB, Amazon DocumentDB, Azure Cosmos DB (API de MongoDB) |
 | **ClickHouse** | ClickHouse (interfaz HTTP) |
+| **Redis** | Redis, Valkey, KeyDB, Dragonfly (servidor único, Cluster, Sentinel) |
+| **Cassandra** | Apache Cassandra, ScyllaDB (protocolo nativo CQL) |
 
 Los productos compatibles funcionan con el controlador de su motor, que
 tiene en cuenta sus particularidades: esquemas del sistema, catálogos,
@@ -120,7 +125,7 @@ cancelación de consultas, estimación de filas.
 ## Instalación
 
 Todos los archivos están en la [última versión](https://github.com/Incoderr/DataBridge/releases/latest).
-`<versión>` es el número de versión, por ejemplo `0.9.0`.
+`<versión>` es el número de versión, por ejemplo `0.10.0`.
 
 > **Probado solo en Windows x64.** Las compilaciones para Windows arm64,
 > macOS y Linux se generan automáticamente y pasan las pruebas unitarias

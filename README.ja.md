@@ -7,7 +7,7 @@
 **ネイティブのデータベースクライアント。**
 
 スキーマの閲覧、データ編集、SQL エディター、AI アシスタントをひとつの
-アプリに。20 種類のデータベースに対応。Rust 製。
+アプリに。26 種類のデータベースに対応。Rust 製。
 
 [![最新リリース](https://img.shields.io/github/v/release/Incoderr/DataBridge?label=リリース&color=3E8BFF)](https://github.com/Incoderr/DataBridge/releases/latest)
 [![Windows ビルド](https://img.shields.io/github/actions/workflow/status/Incoderr/DataBridge/windows.yml?label=ビルド)](https://github.com/Incoderr/DataBridge/actions/workflows/windows.yml)
@@ -52,6 +52,7 @@ DataBridge は、データベースの管理とデータ操作のためのネイ
   レイアウト、関連のハイライト、移動とズームに対応。
 - MongoDB では、スキーマがない場合にドキュメントからコレクションの
   フィールドを推定します。
+- Redis では、キーをプレフィックス（`user:*`）ごとにテーブルにまとめ、型・TTL・サイズ・値を表示します。Pub/Sub タブでチャンネルとパターンを購読し、メッセージを送信できます。
 
 ### データの操作
 
@@ -108,6 +109,8 @@ DataBridge は、データベースの管理とデータ操作のためのネイ
 | **SQLite** | SQLite |
 | **MongoDB** | MongoDB、FerretDB、Amazon DocumentDB、Azure Cosmos DB（MongoDB API） |
 | **ClickHouse** | ClickHouse（HTTP インターフェース） |
+| **Redis** | Redis、Valkey、KeyDB、Dragonfly（スタンドアロン、Cluster、Sentinel） |
+| **Cassandra** | Apache Cassandra、ScyllaDB（CQL ネイティブプロトコル） |
 
 互換製品はそれぞれのエンジンのドライバーで動作し、システムスキーマ、
 カタログ、クエリのキャンセル、行数の見積もりといった違いに対応します。
@@ -115,7 +118,7 @@ DataBridge は、データベースの管理とデータ操作のためのネイ
 ## インストール
 
 すべてのファイルは[最新リリース](https://github.com/Incoderr/DataBridge/releases/latest)にあります。
-`<バージョン>` はバージョン番号です（例：`0.9.0`）。
+`<バージョン>` はバージョン番号です（例：`0.10.0`）。
 
 > **テストは Windows x64 でのみ行っています。** Windows arm64、macOS、
 > Linux 向けのビルドは CI で自動的に作成され、ユニットテストに合格して
