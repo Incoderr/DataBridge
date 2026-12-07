@@ -1309,8 +1309,44 @@ pub fn is_select_like(sql: &str) -> bool {
 /// ('…', "…", `…`) and `--` / `//` / `/* */` comments. Each range is
 /// trimmed of surrounding whitespace and excludes its `;`; empty pieces
 /// are dropped. (`//` covers mongosh scripts; in SQL it never appears
-/// outside a string.)
+/// outside a string.) A CQL batch (`BEGIN [UNLOGGED | COUNTER] BATCH …
+/// APPLY BATCH`) is one statement despite the `;` inside it.
 pub fn statement_ranges(sql: &str) -> Vec<std::ops::Range<usize>> {
+    merge_cql_batches(sql, split_on_semicolons(sql))
+}
+
+/// The first `n` words of a statement, lowercased.
+fn leading_words(stmt: &str, n: usize) -> Vec<String> {
+    stmt.split_whitespace().take(n).map(str::to_ascii_lowercase).collect()
+}
+
+/// Joins the pieces from `BEGIN … BATCH` through `APPLY BATCH`. A
+/// `BEGIN` with no `APPLY BATCH` after it (an SQL transaction) stays apart.
+fn merge_cql_batches(sql: &str, ranges: Vec<std::ops::Range<usize>>) -> Vec<std::ops::Range<usize>> {
+    let opens = |r: &std::ops::Range<usize>| {
+        let w = leading_words(&sql[r.clone()], 3);
+        let word = |i: usize, s: &[&str]| w.get(i).is_some_and(|x| s.contains(&x.as_str()));
+        word(0, &["begin"])
+            && (word(1, &["batch"]) || (word(1, &["unlogged", "logged", "counter"]) && word(2, &["batch"])))
+    };
+    let closes = |r: &std::ops::Range<usize>| leading_words(&sql[r.clone()], 2) == ["apply", "batch"];
+    let mut out = Vec::with_capacity(ranges.len());
+    let mut i = 0;
+    while i < ranges.len() {
+        if opens(&ranges[i])
+            && let Some(end) = ranges[i..].iter().position(closes)
+        {
+            out.push(ranges[i].start..ranges[i + end].end);
+            i += end + 1;
+        } else {
+            out.push(ranges[i].clone());
+            i += 1;
+        }
+    }
+    out
+}
+
+fn split_on_semicolons(sql: &str) -> Vec<std::ops::Range<usize>> {
     let mut out = Vec::new();
     let mut push = |start: usize, end: usize| {
         let piece = &sql[start..end];
@@ -1598,6 +1634,17 @@ mod tests {
         let pieces: Vec<&str> = statement_ranges(sql).into_iter().map(|r| &sql[r]).collect();
         assert_eq!(pieces, ["SELECT ';' FROM t", "-- a;b\nSELECT 2 /* ; */", "db.c.find() // x;y"]);
         assert!(statement_ranges(" ; ;\n").is_empty());
+    }
+
+    #[test]
+    fn a_cql_batch_is_one_statement() {
+        let cql = "BEGIN UNLOGGED BATCH\nINSERT INTO t (a) VALUES (';');\nINSERT INTO t (a) VALUES (2);\nAPPLY BATCH;\nSELECT 1;";
+        let pieces: Vec<&str> = statement_ranges(cql).into_iter().map(|r| &cql[r]).collect();
+        assert_eq!(pieces.len(), 2);
+        assert!(pieces[0].starts_with("BEGIN UNLOGGED BATCH") && pieces[0].ends_with("APPLY BATCH"));
+        let cursor = cql.find("APPLY").unwrap();
+        assert_eq!(statement_at(cql, cursor..cursor).map(|r| r.start), Some(0));
+        assert_eq!(statement_ranges("BEGIN; SELECT 1;").len(), 2);
     }
 
     #[test]
