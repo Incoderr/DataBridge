@@ -534,6 +534,12 @@ pub fn system_prompt(dialect: Option<DbType>, schemas: &[SchemaMeta]) -> String 
                      from sampled documents.\n",
                 );
             }
+            if t.engine() == Engine::Cassandra {
+                s.push_str(
+                    "This is CQL (Cassandra Query Language), not SQL: no JOINs, subqueries or                      OFFSET; WHERE must restrict the partition key (or add ALLOW FILTERING,                      slow on big tables); ORDER BY only on clustering columns within one                      partition; GROUP BY only on primary key columns. Qualify tables as                      keyspace.table. One statement per fenced block.
+",
+                );
+            }
             if t.engine() == Engine::Redis {
                 s.push_str(
                     "This is a Redis key-value store, not SQL: write redis-cli commands, one per \

@@ -2103,7 +2103,15 @@ fn create_table_template(t: DbType, schema: &str) -> Option<String> {
              ORDER BY id;",
             schema.replace('\\', "\\\\").replace('`', "\\`")
         ),
-        Engine::Mongo | Engine::Redis | Engine::Cassandra => return None,
+        // CQL: the partition key is the primary key's first column.
+        Engine::Cassandra => format!(
+            "CREATE TABLE \"{}\".new_table (\n    \
+             id uuid PRIMARY KEY,\n    \
+             name text,\n    \
+             created_at timestamp\n);",
+            schema.replace('"', "\"\"")
+        ),
+        Engine::Mongo | Engine::Redis => return None,
     };
     Some(sql)
 }
@@ -2129,5 +2137,9 @@ mod template_tests {
             "SELECT 2\nSCAN 0 MATCH user:* COUNT 100"
         );
         assert!(create_table_template(DbType::Redis, "db0").is_none());
+        assert!(create_table_template(DbType::ScyllaDb, "ks").unwrap().contains("id uuid PRIMARY KEY"));
+        assert_eq!(select_template(DbType::Cassandra, "ks", "t"), "SELECT *
+FROM \"ks\".\"t\"
+LIMIT 100;");
     }
 }

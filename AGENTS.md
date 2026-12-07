@@ -14,7 +14,7 @@ Windows is the primary target (installer + self-update); macOS/Linux compile.
 src/core/      driver-agnostic domain: model, DbSession, registry, runtime, mock,
                storage, completion, chart, ai, update  (no GPUI views, no driver crates)
 src/drivers/   one DbSession impl per engine: postgres, mysql, sqlite (sqlx),
-               mongo/ and redis/ (own clients on net: TCP + rustls),
+               mongo/, redis/ and cassandra/ (own clients on net: TCP + rustls),
                clickhouse (HTTP), ssh (tunnel wrapper), util
 src/ui/        GPUI views; root entity DataBridge in app.rs
 assets/        fonts (include_bytes!) and SVG icons
@@ -45,7 +45,9 @@ tested by hand.
 
 Tests that need a live server are `#[ignore]`d (e.g.
 `CLICKHOUSE_URL=… cargo test clickhouse_live -- --ignored`,
-`REDIS_URL=redis://localhost:6379/15 cargo test redis_live -- --ignored`). Code under
+`REDIS_URL=redis://localhost:6379/15 cargo test redis_live -- --ignored`,
+`CASSANDRA_URL=cassandra://localhost:9042 cargo test cassandra_live -- --ignored`,
+plus `CASSANDRA_DC=<dc>` on clusters that refuse SimpleStrategy). Code under
 `#[cfg(not(windows))]` (Mongo's UDP/TCP DNS client) is compiled only by
 the macOS / Linux CI jobs: push to a `ci/**` branch to check it.
 
@@ -207,7 +209,8 @@ crate that drags in a large tree (as done for MongoDB and ClickHouse).
 ## Roadmap (open items)
 
 - Redis: a `--mock` tree, reads from replicas, sharded Pub/Sub.
-- Cassandra / ScyllaDB (CQL native protocol).
+- Cassandra / ScyllaDB: a `--mock` tree, token-aware routing, protocol v5,
+  compression.
 - HTTP-protocol stores on `reqwest`: Turso / libSQL, Trino, Elasticsearch.
 - Query editor: result tabs, run a whole script statement by statement.
 - AI: "Fix with AI" on errors, explain selection, inline completions.

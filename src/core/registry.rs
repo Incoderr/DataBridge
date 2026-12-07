@@ -33,8 +33,7 @@ pub fn is_supported(t: DbType) -> bool {
         Engine::Postgres => cfg!(feature = "postgres"),
         Engine::MySql => cfg!(feature = "mysql"),
         Engine::Sqlite => cfg!(feature = "sqlite"),
-        Engine::Mongo | Engine::ClickHouse | Engine::Redis => true,
-        Engine::Cassandra => false,
+        Engine::Mongo | Engine::ClickHouse | Engine::Redis | Engine::Cassandra => true,
     }
 }
 
@@ -74,8 +73,9 @@ fn driver(conn: &DbConnection) -> Result<Arc<dyn DbSession>, DbError> {
         Engine::ClickHouse => Arc::new(crate::drivers::clickhouse::ClickHouseSession::new(conn)),
         // Valkey, KeyDB and Dragonfly speak RESP too.
         Engine::Redis => Arc::new(crate::drivers::redis::RedisSession::new(conn)),
-        // No driver for this type (Cassandra stub, or a build
-        // without the feature): fail loudly. Falling back to the mock
+        // ScyllaDB speaks CQL too.
+        Engine::Cassandra => Arc::new(crate::drivers::cassandra::CassandraSession::new(conn)),
+        // No driver for this type (a build without the feature): fail loudly. Falling back to the mock
         // would show fake demo tables as if they were the user's database.
         #[allow(unreachable_patterns)]
         _ => {
