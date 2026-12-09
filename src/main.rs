@@ -15,6 +15,7 @@ macro_rules! tr {
     };
 }
 
+mod ai_cli;
 mod core;
 mod drivers;
 mod ui;
@@ -32,15 +33,26 @@ fn main() {
     // the deterministic mock driver, nothing persisted); without it the
     // app remembers real connections (Stage 3) and connects for real.
     let args: Vec<String> = std::env::args().skip(1).collect();
-    if args.iter().any(|a| a == "--help" || a == "-h") {
+    let ai_mode = args.iter().any(|a| a == "--ai");
+    if !ai_mode && args.iter().any(|a| a == "--help" || a == "-h") {
         println!(
             "DataBridge — database explorer\n\n\
              Usage: databridge [--mock]\n\n\
              Options:\n  \
              --mock  demo mode: seeded connections on the built-in mock driver,\n\
-             \x20         nothing is read from or written to the connection store."
+             \x20         nothing is read from or written to the connection store.\n  \
+             --ai    headless AI chat on a remembered connection (see --ai --help)."
         );
         return;
+    }
+    // Headless AI chat: no window, no update housekeeping.
+    if ai_mode {
+        if args.iter().any(|a| a == "--help" || a == "-h") {
+            println!("{}", ai_cli::USAGE);
+            return;
+        }
+        core::registry::init(args.iter().any(|a| a == "--mock"));
+        std::process::exit(ai_cli::run(&args));
     }
     let unknown: Vec<&String> = args
         .iter()

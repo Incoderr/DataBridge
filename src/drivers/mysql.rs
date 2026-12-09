@@ -17,7 +17,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
-use sqlx::mysql::{MySqlConnectOptions, MySqlPool, MySqlPoolOptions};
+use sqlx::mysql::{MySqlConnectOptions, MySqlPool, MySqlPoolOptions, MySqlRow};
 use sqlx::{Column as _, Row, TypeInfo as _};
 use tokio::sync::OnceCell;
 
@@ -25,10 +25,24 @@ use crate::core::error::DbError;
 use crate::core::model::{is_select_like, total_without_count};
 use crate::core::model::{
     CellChange, ColumnKind, ColumnMeta, ConnectionStatus, DbConnection, DbType, NodeKind, Page, Ping,
-    QueryPage, Relation, RowQuery, SchemaMeta, SqlDialect, TableMeta, TableRef,
+    QueryPage, Relation, RowQuery, SchemaMeta, SqlDialect, TableMeta, TableRef, Value,
 };
 use crate::core::session::{CancelToken, DbSession, cancellable};
-use crate::drivers::util::{bind_cell, dyn_cell};
+use crate::drivers::util::{bind_cell, dyn_cell, run_script, tx_rolled_back};
+
+/// One result cell. `DECIMAL` arrives as ASCII digits in both the text
+/// and the binary protocol, but sqlx 0.8 maps it only to its
+/// `rust_decimal` / `bigdecimal` types (not enabled), so `dyn_cell!`
+/// alone turned every DECIMAL into NULL. Read the text unchecked and
+/// keep it exact (`Value::Str`).
+fn mysql_cell(row: &MySqlRow, i: usize) -> Value {
+    if row.columns()[i].type_info().name().starts_with("DECIMAL") {
+        if let Ok(v) = row.try_get_unchecked::<Option<String>, _>(i) {
+            return v.map(Value::Str).unwrap_or(Value::Null);
+        }
+    }
+    dyn_cell!(row, i)
+}
 
 pub struct MySqlSession {
     opts: MySqlConnectOptions,
@@ -258,7 +272,7 @@ impl DbSession for MySqlSession {
         for row in &rows {
             let mut r = Vec::with_capacity(row.len());
             for i in 0..row.len() {
-                r.push(dyn_cell!(row, i));
+                r.push(mysql_cell(row, i));
             }
             out.push(r);
         }
@@ -301,7 +315,14 @@ impl DbSession for MySqlSession {
             // `id` is the server's own integer — never user input.
             let _ = sqlx::raw_sql(&format!("KILL QUERY {id}")).execute(pool).await;
         });
-        cancellable(run_statement(&mut conn, sql, limit), cancel, kill).await
+        let mut open_tx = false;
+        let res = cancellable(
+            async { run_script!(sql, &mut open_tx, |s| run_statement(&mut conn, s, limit)) },
+            cancel,
+            kill,
+        )
+        .await;
+        end_open_tx(conn, open_tx, res).await
     }
 
     async fn update_row(
@@ -544,6 +565,24 @@ async fn schema_meta(pool: &MySqlPool, schema: String, flavor: DbType) -> Result
 
 /// One statement of the query editor on a dedicated connection (the
 /// caller may cancel it by its server-side id).
+/// After a block: roll back a transaction it left open (see the Postgres
+/// driver's `end_open_tx`). MySQL also ends a transaction implicitly on
+/// DDL; a `ROLLBACK` then is a harmless no-op.
+async fn end_open_tx(
+    mut conn: sqlx::pool::PoolConnection<sqlx::MySql>,
+    open_tx: bool,
+    res: Result<QueryPage, DbError>,
+) -> Result<QueryPage, DbError> {
+    if !open_tx {
+        return res;
+    }
+    let rolled_back = sqlx::query("ROLLBACK").execute(&mut *conn).await.is_ok();
+    if !rolled_back {
+        let _ = conn.close().await;
+    }
+    tx_rolled_back(res, rolled_back)
+}
+
 async fn run_statement(
     conn: &mut sqlx::MySqlConnection,
     sql: &str,
@@ -592,7 +631,7 @@ async fn run_statement(
     for row in rows.into_iter().take(limit as usize) {
         let mut r = Vec::with_capacity(row.len());
         for i in 0..row.len() {
-            r.push(dyn_cell!(row, i));
+            r.push(mysql_cell(&row, i));
         }
         out.push(r);
     }

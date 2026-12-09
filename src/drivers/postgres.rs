@@ -11,6 +11,17 @@
 //! (`is_hidden`) and cancels by session (`CANCEL QUERIES`, no
 //! `pg_cancel_backend`); TimescaleDB hypertables keep `reltuples` at 0 on
 //! the parent, so their estimate is `approximate_row_count`.
+//!
+//! Cells go through `pg_cell`: NUMERIC, `"char"`, `oid` and the `reg*`
+//! types are decoded from their binary wire format here (sqlx's decimal
+//! features are not enabled; the rest it does not map to our types), and
+//! `reg*` ids are turned into names; everything else goes through
+//! `util::dyn_cell!`.
+//!
+//! `execute` runs a block statement by statement on one connection
+//! (`util::run_script`), so `BEGIN; …; ROLLBACK;` works; a transaction the
+//! block leaves open is rolled back before the connection returns to the
+//! pool (`end_open_tx`).
 
 use std::collections::{BTreeMap, HashSet};
 use std::str::FromStr;
@@ -18,18 +29,18 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
-use sqlx::postgres::{PgConnectOptions, PgPool, PgPoolOptions};
-use sqlx::{Column as _, Row, TypeInfo as _};
+use sqlx::postgres::{PgConnectOptions, PgPool, PgPoolOptions, PgRow, PgValueFormat};
+use sqlx::{Column as _, Row, TypeInfo as _, ValueRef as _};
 use tokio::sync::OnceCell;
 
 use crate::core::error::DbError;
 use crate::core::model::{is_select_like, total_without_count};
 use crate::core::model::{
     CellChange, ColumnKind, ColumnMeta, ConnectionStatus, DbConnection, DbType, NodeKind, Page, Ping,
-    QueryPage, Relation, RowQuery, SchemaMeta, SqlDialect, TableMeta, TableRef,
+    QueryPage, Relation, RowQuery, SchemaMeta, SqlDialect, TableMeta, TableRef, Value,
 };
 use crate::core::session::{CancelToken, DbSession, cancellable};
-use crate::drivers::util::{bind_cell, dyn_cell};
+use crate::drivers::util::{bind_cell, dyn_cell, run_script, tx_rolled_back};
 
 pub struct PostgresSession {
     opts: PgConnectOptions,
@@ -105,6 +116,154 @@ fn pg_kind(t: &str) -> ColumnKind {
         | "time without time zone" | "interval" => ColumnKind::Date,
         _ => ColumnKind::Text,
     }
+}
+
+/// One result cell. `NUMERIC` is decoded here: sqlx 0.8 reads it only
+/// through its `rust_decimal` / `bigdecimal` features (not enabled — no
+/// extra crates), so `dyn_cell!` alone turned every NUMERIC into NULL.
+/// The exact decimal text is kept (`Value::Str`, "1200.00" as psql
+/// prints it) rather than a lossy `f64`.
+fn pg_cell(row: &PgRow, i: usize) -> Value {
+    let name = row.columns()[i].type_info().name();
+    let raw_kind = match name {
+        "NUMERIC" => Some(RawKind::Numeric),
+        "\"CHAR\"" => Some(RawKind::Char),
+        n if n == "OID" || is_reg_type(n) => Some(RawKind::Oid),
+        _ => None,
+    };
+    if let (Some(kind), Ok(raw)) = (raw_kind, row.try_get_raw(i)) {
+        if raw.is_null() {
+            return Value::Null;
+        }
+        let decoded = match (raw.format(), kind) {
+            (PgValueFormat::Text, _) => raw.as_str().ok().map(|t| Value::Str(t.to_string())),
+            (PgValueFormat::Binary, RawKind::Numeric) => {
+                raw.as_bytes().ok().and_then(numeric_text).map(Value::Str)
+            }
+            // `"char"`: one byte (`pg_constraint.contype` = 'f', 'p', …).
+            (PgValueFormat::Binary, RawKind::Char) => raw
+                .as_bytes()
+                .ok()
+                .map(|b| Value::Str(b.iter().map(|&c| c as char).collect())),
+            // `oid` and `reg*` send the 4-byte object id; `run_statement`
+            // swaps reg* ids for names (`name_reg_columns`).
+            (PgValueFormat::Binary, RawKind::Oid) => raw
+                .as_bytes()
+                .ok()
+                .and_then(|b| <[u8; 4]>::try_from(b).ok())
+                .map(|b| Value::Int(u32::from_be_bytes(b) as i64)),
+        };
+        if let Some(v) = decoded {
+            return v;
+        }
+    }
+    dyn_cell!(row, i)
+}
+
+/// Types `dyn_cell!` cannot decode (sqlx reads them only through
+/// features or types we do not use), decoded from raw bytes in `pg_cell`.
+#[derive(Clone, Copy)]
+enum RawKind {
+    Numeric,
+    Char,
+    Oid,
+}
+
+/// The object-identifier alias types (`regclass`, `regtype`, …), as sqlx
+/// names them (catalog `typname`, any case).
+fn is_reg_type(name: &str) -> bool {
+    matches!(
+        name.to_ascii_lowercase().as_str(),
+        "regclass" | "regtype" | "regproc" | "regprocedure" | "regoper" | "regoperator"
+            | "regnamespace" | "regrole" | "regconfig" | "regdictionary" | "regcollation"
+    )
+}
+
+/// `reg*` columns arrive as object ids; show the names psql shows
+/// (`order_items`, not 16412) with one lookup per such column. On any
+/// failure (e.g. inside an aborted transaction) the ids stay.
+async fn name_reg_columns(conn: &mut sqlx::PgConnection, columns: &[ColumnMeta], rows: &mut [Vec<Value>]) {
+    for (ci, col) in columns.iter().enumerate() {
+        let ty = col.type_.to_ascii_lowercase();
+        if !is_reg_type(&ty) {
+            continue;
+        }
+        let ids: Vec<i64> = rows
+            .iter()
+            .filter_map(|r| match r.get(ci) {
+                Some(Value::Int(v)) => Some(*v),
+                _ => None,
+            })
+            .collect::<HashSet<_>>()
+            .into_iter()
+            .collect();
+        if ids.is_empty() {
+            continue;
+        }
+        // `ty` is one of the fixed names `is_reg_type` accepts, never user input.
+        let sql = format!("SELECT o, o::oid::{ty}::text FROM unnest($1::int8[]) AS o");
+        let Ok(pairs) = sqlx::query_as::<_, (i64, String)>(&sql).bind(&ids).fetch_all(&mut *conn).await else {
+            continue;
+        };
+        let names: std::collections::HashMap<i64, String> = pairs.into_iter().collect();
+        for r in rows.iter_mut() {
+            if let Some(Value::Int(v)) = r.get(ci) {
+                if let Some(n) = names.get(v) {
+                    r[ci] = Value::Str(n.clone());
+                }
+            }
+        }
+    }
+}
+
+/// PostgreSQL's binary NUMERIC (`numeric_send`): `ndigits`, `weight`,
+/// `sign`, `dscale` (all 16-bit, big-endian), then `ndigits` base-10000
+/// digits; the value is Σ digit[k]·10000^(weight−k). Rendered like
+/// `numeric_out`: `dscale` fraction digits, `NaN` / `Infinity`.
+/// `None` for a malformed buffer.
+fn numeric_text(b: &[u8]) -> Option<String> {
+    use std::fmt::Write as _;
+    let word = |k: usize| -> Option<u16> { Some(u16::from_be_bytes([*b.get(k)?, *b.get(k + 1)?])) };
+    let ndigits = word(0)? as usize;
+    let weight = word(2)? as i16 as i64;
+    let sign = word(4)?;
+    let dscale = word(6)? as usize;
+    match sign {
+        0x0000 | 0x4000 => {}
+        0xC000 => return Some("NaN".into()),
+        0xD000 => return Some("Infinity".into()),
+        0xF000 => return Some("-Infinity".into()),
+        _ => return None,
+    }
+    let digits = (0..ndigits)
+        .map(|k| word(8 + 2 * k).filter(|d| *d < 10_000))
+        .collect::<Option<Vec<u16>>>()?;
+    let digit = |k: i64| -> u16 {
+        usize::try_from(k).ok().and_then(|k| digits.get(k).copied()).unwrap_or(0)
+    };
+    let mut s = String::new();
+    if sign == 0x4000 && digits.iter().any(|d| *d != 0) {
+        s.push('-');
+    }
+    if weight < 0 {
+        s.push('0');
+    } else {
+        for k in 0..=weight {
+            let _ = if k == 0 { write!(s, "{}", digit(k)) } else { write!(s, "{:04}", digit(k)) };
+        }
+    }
+    if dscale > 0 {
+        let mut frac = String::with_capacity(dscale + 4);
+        let mut k = weight + 1;
+        while frac.len() < dscale {
+            let _ = write!(frac, "{:04}", digit(k));
+            k += 1;
+        }
+        frac.truncate(dscale);
+        s.push('.');
+        s.push_str(&frac);
+    }
+    Some(s)
 }
 
 fn type_label(udt: &str, char_len: Option<i32>, num_prec: Option<i32>, num_scale: Option<i32>) -> String {
@@ -282,7 +441,7 @@ impl DbSession for PostgresSession {
         for row in &rows {
             let mut r = Vec::with_capacity(row.len());
             for i in 0..row.len() {
-                r.push(dyn_cell!(row, i));
+                r.push(pg_cell(row, i));
             }
             out.push(r);
         }
@@ -324,7 +483,14 @@ impl DbSession for PostgresSession {
                 .execute(pool)
                 .await;
             };
-            return cancellable(run_statement(&mut conn, sql, limit), cancel, Some(kill)).await;
+            let mut open_tx = false;
+            let res = cancellable(
+                async { run_script!(sql, &mut open_tx, |s| run_statement(&mut conn, s, limit)) },
+                cancel,
+                Some(kill),
+            )
+            .await;
+            return end_open_tx(conn, open_tx, res).await;
         }
         // The backend pid lets Stop cancel the statement server-side
         // (`pg_cancel_backend` from another pool connection).
@@ -338,7 +504,14 @@ impl DbSession for PostgresSession {
                 .execute(pool)
                 .await;
         };
-        cancellable(run_statement(&mut conn, sql, limit), cancel, Some(kill)).await
+        let mut open_tx = false;
+        let res = cancellable(
+            async { run_script!(sql, &mut open_tx, |s| run_statement(&mut conn, s, limit)) },
+            cancel,
+            Some(kill),
+        )
+        .await;
+        end_open_tx(conn, open_tx, res).await
     }
 
     async fn update_row(
@@ -593,6 +766,25 @@ async fn schema_meta(pool: &PgPool, schema: String, flavor: DbType) -> Result<Sc
 
 /// One statement of the query editor on a dedicated connection (the
 /// caller may cancel it by its server-side id).
+/// After a block: a transaction it opened and left open (or failed
+/// inside) is rolled back here, so the connection never goes back to the
+/// pool "idle in transaction" for the next caller. A connection that
+/// cannot roll back is closed instead of returned.
+async fn end_open_tx(
+    mut conn: sqlx::pool::PoolConnection<sqlx::Postgres>,
+    open_tx: bool,
+    res: Result<QueryPage, DbError>,
+) -> Result<QueryPage, DbError> {
+    if !open_tx {
+        return res;
+    }
+    let rolled_back = sqlx::query("ROLLBACK").execute(&mut *conn).await.is_ok();
+    if !rolled_back {
+        let _ = conn.close().await;
+    }
+    tx_rolled_back(res, rolled_back)
+}
+
 async fn run_statement(
     conn: &mut sqlx::PgConnection,
     sql: &str,
@@ -644,10 +836,11 @@ async fn run_statement(
     for row in rows.into_iter().take(limit as usize) {
         let mut r = Vec::with_capacity(row.len());
         for i in 0..row.len() {
-            r.push(dyn_cell!(row, i));
+            r.push(pg_cell(&row, i));
         }
         out.push(r);
     }
+    name_reg_columns(conn, &columns, &mut out).await;
     Ok(QueryPage {
         columns,
         rows: out,
@@ -655,4 +848,128 @@ async fn run_statement(
         truncated,
         elapsed_ms: t0.elapsed().as_millis() as u32,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::numeric_text;
+
+    /// `numeric_send` bytes: header words, then base-10000 digits.
+    fn wire(weight: i16, sign: u16, dscale: u16, digits: &[u16]) -> Vec<u8> {
+        let mut b = Vec::new();
+        for w in [digits.len() as u16, weight as u16, sign, dscale] {
+            b.extend_from_slice(&w.to_be_bytes());
+        }
+        for d in digits {
+            b.extend_from_slice(&d.to_be_bytes());
+        }
+        b
+    }
+
+    #[test]
+    fn numeric_renders_like_numeric_out() {
+        let t = |w, s, sc, d: &[u16]| numeric_text(&wire(w, s, sc, d)).unwrap();
+        assert_eq!(t(0, 0, 2, &[1200]), "1200.00");
+        assert_eq!(t(1, 0, 5, &[2, 6383]), "26383.00000");
+        assert_eq!(t(1, 0, 0, &[1]), "10000");
+        assert_eq!(t(0, 0, 0, &[]), "0");
+        assert_eq!(t(0, 0, 2, &[]), "0.00");
+        assert_eq!(t(-1, 0x4000, 4, &[123]), "-0.0123");
+        assert_eq!(t(-2, 0, 6, &[100]), "0.000001");
+        assert_eq!(t(0, 0x4000, 3, &[12, 3450]), "-12.345");
+        assert_eq!(t(2, 0, 1, &[9, 9999, 9999, 5000]), "999999999.5");
+    }
+
+    #[test]
+    fn numeric_special_values_and_garbage() {
+        assert_eq!(numeric_text(&wire(0, 0xC000, 0, &[])).as_deref(), Some("NaN"));
+        assert_eq!(numeric_text(&wire(0, 0xD000, 0, &[])).as_deref(), Some("Infinity"));
+        assert_eq!(numeric_text(&wire(0, 0xF000, 0, &[])).as_deref(), Some("-Infinity"));
+        assert_eq!(numeric_text(&[0, 1, 0]), None); // truncated header
+        let mut short = wire(0, 0, 0, &[5]);
+        short.pop(); // truncated digit
+        assert_eq!(numeric_text(&short), None);
+        assert_eq!(numeric_text(&wire(0, 0, 0, &[10_000])), None); // not base 10000
+    }
+
+    /// `POSTGRES_URL=postgres://…/db` (or `POSTGRES_CONN=<remembered name>`)
+    /// `cargo test postgres_live -- --ignored`. Touches only temp tables.
+    #[test]
+    #[ignore]
+    fn postgres_live() {
+        use crate::core::model::{ConnectionStatus, DbConnection, DbType, QueryPage, Value};
+        use crate::core::session::{CancelToken, DbSession};
+        // A URL, or a remembered connection by name (`POSTGRES_CONN`): its
+        // password comes from the keyring, never through the environment.
+        let conn = match std::env::var("POSTGRES_CONN") {
+            Ok(name) => crate::core::storage::load_connections()
+                .into_iter()
+                .find(|c| c.name == name)
+                .expect("no remembered connection with that name"),
+            Err(_) => DbConnection {
+                id: "t".into(),
+                name: "t".into(),
+                db_type: DbType::PostgreSql,
+                host: String::new(),
+                port: 0,
+                database: String::new(),
+                user: String::new(),
+                password: String::new(),
+                url: Some(std::env::var("POSTGRES_URL").expect("set POSTGRES_URL or POSTGRES_CONN")),
+                status: ConnectionStatus::Disconnected,
+                latency_ms: 0,
+                ssh: None,
+            },
+        };
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        rt.block_on(async {
+            let s = super::PostgresSession::new(&conn);
+            let run = |sql: &'static str| {
+                let s = &s;
+                async move { s.execute(sql, 100, &CancelToken::new()).await }
+            };
+            let cell = |p: &QueryPage, c: usize| p.rows[0][c].clone();
+
+            // One block = one connection: a temp table (per-connection)
+            // survives across its statements, and ROLLBACK undoes the
+            // INSERT; the result is the last result set.
+            let p = run("CREATE TEMP TABLE tx_t (x int); BEGIN; INSERT INTO tx_t VALUES (1) RETURNING x;                          ROLLBACK; SELECT count(*) AS n FROM tx_t")
+                .await
+                .unwrap();
+            assert_eq!(cell(&p, 0), Value::Int(0));
+
+            // A failing statement inside BEGIN … ROLLBACK: named, and the
+            // transaction is rolled back before the connection is reused.
+            let e = run("CREATE TEMP TABLE tx_u (x int CHECK (x > 0)); BEGIN; INSERT INTO tx_u VALUES (0); ROLLBACK")
+                .await
+                .err()
+                .unwrap();
+            assert!(e.message().starts_with("statement 3 of 4"), "{}", e.message());
+            assert!(e.message().contains("rolled back"), "{}", e.message());
+
+            // A block that leaves a transaction open is rolled back too.
+            let e = run("BEGIN; SELECT 1").await.err().unwrap();
+            assert!(e.message().contains("did not end it"), "{}", e.message());
+
+            // No pooled connection was left inside a transaction (the
+            // server's view; assumes no other client holds one open).
+            let p = run("SELECT count(*) FROM pg_stat_activity WHERE state LIKE 'idle in transaction%'")
+                .await
+                .unwrap();
+            assert_eq!(cell(&p, 0), Value::Int(0));
+
+            // Dollar-quoted bodies stay one statement.
+            run("DO $$ BEGIN PERFORM 1; PERFORM 2; END $$").await.unwrap();
+
+            // Types dyn_cell! cannot read.
+            let p = run("SELECT 1.50::numeric, 'f'::\"char\", 26::oid, 'pg_class'::regclass, 'int4'::regtype")
+                .await
+                .unwrap();
+            assert_eq!(cell(&p, 0), Value::Str("1.50".into()));
+            assert_eq!(cell(&p, 1), Value::Str("f".into()));
+            assert_eq!(cell(&p, 2), Value::Int(26));
+            assert_eq!(cell(&p, 3), Value::Str("pg_class".into()));
+            assert_eq!(cell(&p, 4), Value::Str("integer".into()));
+        });
+    }
 }

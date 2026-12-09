@@ -1294,6 +1294,41 @@ pub fn first_keyword(sql: &str) -> String {
 /// execute path (rows affected). Row-returning = a reading first keyword,
 /// or a DML statement with a `RETURNING` clause. Multi-statement strings
 /// are not supported by design — one editor run is one statement.
+/// What a statement does to an explicit transaction.
+#[cfg_attr(not(any(feature = "postgres", feature = "mysql")), allow(dead_code))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TxControl {
+    /// `BEGIN …`, `START TRANSACTION …`.
+    Begin,
+    /// `COMMIT`, `END`, `ABORT`, `ROLLBACK` — not `ROLLBACK TO [SAVEPOINT]`.
+    End,
+    Other,
+}
+
+/// [`TxControl`] of one statement, by its leading keywords. The drivers
+/// use it to roll back a transaction a block opened and left open, before
+/// the pooled connection goes back to the pool.
+#[cfg_attr(not(any(feature = "postgres", feature = "mysql")), allow(dead_code))]
+pub fn tx_control(stmt: &str) -> TxControl {
+    let kw = first_keyword(stmt);
+    let lower = stmt.to_ascii_lowercase();
+    let next: String = lower
+        .find(kw.as_str())
+        .map(|i| &lower[i + kw.len()..])
+        .unwrap_or("")
+        .trim_start()
+        .chars()
+        .take_while(|c| c.is_ascii_alphabetic())
+        .collect();
+    match kw.as_str() {
+        "begin" => TxControl::Begin,
+        "start" if next == "transaction" => TxControl::Begin,
+        "commit" | "end" | "abort" => TxControl::End,
+        "rollback" if next != "to" => TxControl::End,
+        _ => TxControl::Other,
+    }
+}
+
 pub fn is_select_like(sql: &str) -> bool {
     match first_keyword(sql).as_str() {
         "select" | "with" | "show" | "explain" | "table" | "values" | "pragma" | "describe"
@@ -1370,6 +1405,26 @@ fn split_on_semicolons(sql: &str) -> Vec<std::ops::Range<usize>> {
             }
             None => match c {
                 b'\'' | b'"' | b'`' => quote = Some(c),
+                // PostgreSQL dollar quoting (`$$ … $$`, `$fn$ … $fn$`):
+                // function bodies are full of `;`. Not `$1` (a parameter)
+                // and not `a$b` (`$` inside an identifier).
+                b'$' if !i.checked_sub(1).is_some_and(|p| {
+                    bytes[p].is_ascii_alphanumeric() || bytes[p] == b'_' || bytes[p] == b'$'
+                }) =>
+                {
+                    let tag_end = bytes[i + 1..]
+                        .iter()
+                        .position(|b| !(b.is_ascii_alphanumeric() || *b == b'_'))
+                        .map(|n| i + 1 + n);
+                    if let Some(t) = tag_end.filter(|&t| {
+                        bytes[t] == b'$' && !bytes.get(i + 1).is_some_and(u8::is_ascii_digit)
+                    }) {
+                        let tag = &sql[i..=t];
+                        i = sql[t + 1..]
+                            .find(tag)
+                            .map_or(bytes.len(), |n| t + 1 + n + tag.len() - 1);
+                    }
+                }
                 b'-' | b'/' if bytes.get(i + 1) == Some(&c) => {
                     while i < bytes.len() && bytes[i] != b'\n' {
                         i += 1;
@@ -1645,6 +1700,39 @@ mod tests {
         let cursor = cql.find("APPLY").unwrap();
         assert_eq!(statement_at(cql, cursor..cursor).map(|r| r.start), Some(0));
         assert_eq!(statement_ranges("BEGIN; SELECT 1;").len(), 2);
+    }
+
+    #[test]
+    fn dollar_quoted_bodies_are_one_statement() {
+        let sql = "CREATE FUNCTION f() RETURNS int AS $$ BEGIN RETURN 1; END; $$ LANGUAGE plpgsql;\n\
+                   DO $body$ BEGIN PERFORM 1; END $body$;\n\
+                   SELECT $1, a$b FROM t WHERE x = 'it''s; fine'";
+        let pieces: Vec<&str> = statement_ranges(sql).into_iter().map(|r| &sql[r]).collect();
+        assert_eq!(pieces.len(), 3, "{pieces:?}");
+        assert!(pieces[0].ends_with("LANGUAGE plpgsql"));
+        assert_eq!(pieces[1], "DO $body$ BEGIN PERFORM 1; END $body$");
+        // An unterminated dollar quote swallows the rest, like the server.
+        assert_eq!(statement_ranges("SELECT $$a; b").len(), 1);
+    }
+
+    #[test]
+    fn transaction_control_keywords() {
+        use TxControl::*;
+        for (sql, want) in [
+            ("BEGIN", Begin),
+            ("begin transaction isolation level serializable", Begin),
+            ("START TRANSACTION READ ONLY", Begin),
+            ("-- note\nCOMMIT", End),
+            ("END", End),
+            ("ROLLBACK", End),
+            ("rollback work", End),
+            ("ROLLBACK TO SAVEPOINT s1", Other),
+            ("SAVEPOINT s1", Other),
+            ("START REPLICA", Other),
+            ("SELECT 'begin'", Other),
+        ] {
+            assert_eq!(tx_control(sql), want, "{sql}");
+        }
     }
 
     #[test]

@@ -495,7 +495,10 @@ pub fn system_prompt(dialect: Option<DbType>, schemas: &[SchemaMeta]) -> String 
          Use only tables and columns that exist in the schema below; if something \
          is missing, say so instead of inventing it. Prefer read-only queries and \
          warn before any statement that modifies or drops data. Write exactly \
-         one statement per ```sql block, valid for the dialect below. Messages \
+         one statement per ```sql block, valid for the dialect below. One answer \
+         may hold several ```sql blocks: they run in order and you get every \
+         result back, so put all statements of a multi-part request into one \
+         answer instead of one per reply. Messages \
          starting with [ok] or [error] are results of statements you proposed; \
          use them to continue or to fix the statement.\n\
          \n\
@@ -932,6 +935,89 @@ pub fn describe_outcome(res: &Result<QueryPage, DbError>) -> (bool, String) {
     }
 }
 
+// ---------------- one round ----------------
+// Shared by the chat panel (`ui::ai_chat`) and the headless `--ai` mode
+// (`ai_cli`), so both drive the model exactly the same way.
+
+/// The messages for the next answer: the system prompt (dialect and
+/// schema), the transcript, and the language nudge on the newest user
+/// message when it is the last one.
+pub fn wire(dialect: Option<DbType>, schemas: &[SchemaMeta], entries: &[Entry]) -> Vec<ChatMessage> {
+    let mut wire = vec![ChatMessage { role: Role::System, content: system_prompt(dialect, schemas) }];
+    wire.extend(entries.iter().map(Entry::to_wire));
+    let hint = entries.iter().rev().find_map(|e| match e {
+        Entry::User { text } => language_hint(text),
+        _ => None,
+    });
+    if let (Some(hint), Some(last)) = (hint, wire.last_mut()) {
+        if last.role == Role::User {
+            last.content.push_str("\n\n");
+            last.content.push_str(hint);
+        }
+    }
+    wire
+}
+
+/// Why an Auto round did not run everything the last answer proposed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AutoHold {
+    /// [`MAX_AUTO_STEPS`] rounds since the user's message: nothing runs.
+    StepLimit,
+    /// A statement [`needs_confirmation`]: the ones before it run, it and
+    /// the rest wait for the user.
+    Destructive,
+    /// A statement already failed in this transcript: nothing runs.
+    Repeat,
+}
+
+/// What Auto mode does after an answer: run `run` (in order, stopping at
+/// the first error) and report `hold`, if any.
+#[derive(Debug, Default, PartialEq)]
+pub struct AutoPlan {
+    pub run: Vec<String>,
+    pub hold: Option<AutoHold>,
+}
+
+/// The Auto-mode decision for the last answer of `entries`, after
+/// `steps_done` rounds since the user's last message.
+pub fn plan_auto(entries: &[Entry], steps_done: usize) -> AutoPlan {
+    let sqls = match entries.last() {
+        Some(Entry::Assistant { text }) => sql_of(text),
+        _ => Vec::new(),
+    };
+    if sqls.is_empty() {
+        return AutoPlan::default();
+    }
+    if steps_done >= MAX_AUTO_STEPS {
+        return AutoPlan { run: Vec::new(), hold: Some(AutoHold::StepLimit) };
+    }
+    let safe: Vec<String> = sqls.iter().take_while(|s| !needs_confirmation(s)).cloned().collect();
+    if safe.iter().any(|q| repeats_failure(entries, q)) {
+        return AutoPlan { run: Vec::new(), hold: Some(AutoHold::Repeat) };
+    }
+    let hold = (safe.len() < sqls.len()).then_some(AutoHold::Destructive);
+    AutoPlan { run: safe, hold }
+}
+
+/// Save `conv` to the history file. The file is re-read first, so
+/// conversations written meanwhile by another process (a second window,
+/// `--ai`) survive. Returns the list as saved.
+pub fn store_conversation(conv: Conversation) -> Vec<Conversation> {
+    let mut list = load_history();
+    upsert(&mut list, conv);
+    save_history(&list);
+    list
+}
+
+/// Remove a conversation from the history file (re-read first, like
+/// [`store_conversation`]). Returns the list as saved.
+pub fn delete_conversation(id: &str) -> Vec<Conversation> {
+    let mut list = load_history();
+    list.retain(|c| c.id != id);
+    save_history(&list);
+    list
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1195,5 +1281,50 @@ FROM t;".into(),
         assert!(language_hint("создай 20 заказов").is_some());
         assert!(language_hint("create 20 orders").is_none());
         assert!(language_hint("SELECT * FROM orders — почему пусто?").is_some());
+    }
+
+    fn answer(sqls: &[&str]) -> Entry {
+        let text = sqls.iter().map(|s| format!("```sql\n{s}\n```\n")).collect::<String>();
+        Entry::Assistant { text }
+    }
+
+    #[test]
+    fn auto_plan_runs_up_to_the_first_destructive_statement() {
+        let e = vec![answer(&["SELECT 1", "DELETE FROM t", "SELECT 2"])];
+        let p = plan_auto(&e, 0);
+        assert_eq!(p.run, vec!["SELECT 1"]);
+        assert_eq!(p.hold, Some(AutoHold::Destructive));
+        assert_eq!(plan_auto(&[answer(&["DROP TABLE t"])], 0).run, Vec::<String>::new());
+    }
+
+    #[test]
+    fn auto_plan_stops_on_step_limit_repeats_and_plain_text() {
+        let e = vec![answer(&["SELECT 1"])];
+        assert_eq!(plan_auto(&e, MAX_AUTO_STEPS).hold, Some(AutoHold::StepLimit));
+        assert_eq!(plan_auto(&[Entry::Assistant { text: "hi".into() }], 0), AutoPlan::default());
+        let e = vec![
+            Entry::Exec { sql: "SELECT 1;".into(), ok: false, outcome: "boom".into() },
+            answer(&["select   1"]),
+        ];
+        let p = plan_auto(&e, 1);
+        assert!(p.run.is_empty());
+        assert_eq!(p.hold, Some(AutoHold::Repeat));
+    }
+
+    #[test]
+    fn prompt_allows_several_statements_per_answer() {
+        // Without it models send one query per reply and spend an Auto
+        // round on each (12 day-3 queries hit MAX_AUTO_STEPS halfway).
+        assert!(system_prompt(None, &[]).contains("several ```sql blocks"));
+    }
+
+    #[test]
+    fn wire_nudges_only_a_trailing_user_message() {
+        let user = Entry::User { text: "покажи товары".into() };
+        let w = wire(None, &[], &[user.clone()]);
+        assert_eq!(w[0].role, Role::System);
+        assert!(w[1].content.ends_with("(Отвечай на русском языке.)"));
+        let w = wire(None, &[], &[user, Entry::Assistant { text: "ok".into() }]);
+        assert!(!w.iter().any(|m| m.content.contains("Отвечай")));
     }
 }

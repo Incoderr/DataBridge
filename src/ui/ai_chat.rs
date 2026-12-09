@@ -10,6 +10,8 @@
 //!   `[ok]` / `[error]` messages and it continues, up to
 //!   `ai::MAX_AUTO_STEPS` rounds. `ai::needs_confirmation` statements
 //!   (DROP, TRUNCATE, UPDATE/DELETE without WHERE) always wait for Run.
+//!   The request (`ai::wire`) and the Auto decision (`ai::plan_auto`) are
+//!   shared with the headless `--ai` mode (`ai_cli.rs`).
 //!
 //! The assistant can also *show* things (`ai::Block`):
 //! - ```` ```chart <kind> x=… y=… ```` blocks draw their query as a chart
@@ -44,8 +46,8 @@ use gpui_component::select::{SearchableVec, Select, SelectEvent, SelectState};
 use gpui_component::{Disableable, Icon, IconName, Sizable, h_flex, v_flex};
 
 use crate::core::ai::{
-    self, AiConfig, AiEvent, AiMode, AiSettings, Block, ChatMessage, Conversation, Entry,
-    OpenTarget, PRESETS, Provider, Role,
+    self, AiConfig, AiEvent, AiMode, AiSettings, AutoHold, Block, Conversation, Entry,
+    OpenTarget, PRESETS, Provider,
 };
 use crate::core::chart::{self, ChartData, ChartRequest, ChartSpec};
 use crate::core::session::CancelToken;
@@ -405,8 +407,8 @@ impl AiChatView {
             updated: ai::now_ms(),
             entries: self.entries.clone(),
         };
-        ai::upsert(&mut self.history, conv);
-        ai::save_history(&self.history);
+        // Re-reads the file: conversations saved by `--ai` meanwhile stay.
+        self.history = ai::store_conversation(conv);
     }
 
     fn new_chat(&mut self, cx: &mut Context<Self>) {
@@ -437,8 +439,7 @@ impl AiChatView {
     }
 
     fn delete_conv(&mut self, id: String, cx: &mut Context<Self>) {
-        self.history.retain(|c| c.id != id);
-        ai::save_history(&self.history);
+        self.history = ai::delete_conversation(&id);
         if self.conv_id == id {
             self.stop(cx);
             self.conv_id = new_id();
@@ -493,25 +494,13 @@ impl AiChatView {
 
     /// Ask the model for the next answer over the whole transcript.
     fn start_stream(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let system = self
+        let entries = &self.entries;
+        let wire = self
             .app
             .read_with(cx, |a, _| {
-                ai::system_prompt(a.active_conn.as_ref().map(|c| c.db_type), &a.schemas)
+                ai::wire(a.active_conn.as_ref().map(|c| c.db_type), &a.schemas, entries)
             })
-            .unwrap_or_else(|_| ai::system_prompt(None, &[]));
-        let mut wire = vec![ChatMessage { role: Role::System, content: system }];
-        wire.extend(self.entries.iter().map(Entry::to_wire));
-        // Language nudge on the newest message of the user's own words.
-        let hint = self.entries.iter().rev().find_map(|e| match e {
-            Entry::User { text } => ai::language_hint(text),
-            _ => None,
-        });
-        if let (Some(hint), Some(last)) = (hint, wire.last_mut()) {
-            if last.role == Role::User {
-                last.content.push_str("\n\n");
-                last.content.push_str(hint);
-            }
-        }
+            .unwrap_or_else(|_| ai::wire(None, &[], entries));
         self.entries.push(Entry::Assistant { text: String::new() });
 
         self.send_id += 1;
@@ -569,42 +558,20 @@ impl AiChatView {
         if self.cfg.mode != AiMode::Auto {
             return;
         }
-        let sqls = match self.entries.last() {
-            Some(Entry::Assistant { text }) => ai::sql_of(text),
-            _ => Vec::new(),
-        };
-        if sqls.is_empty() {
-            return;
+        // Run up to the first statement that needs a human (`ai::plan_auto`).
+        let plan = ai::plan_auto(&self.entries, self.auto_steps);
+        if let Some(hold) = plan.hold {
+            self.notice = Some(match hold {
+                AutoHold::StepLimit => tr!("ai.auto_paused", n = ai::MAX_AUTO_STEPS).to_string(),
+                AutoHold::Destructive => tr!("ai.destructive").to_string(),
+                AutoHold::Repeat => tr!("ai.repeat_pause").to_string(),
+            });
         }
-        if self.auto_steps >= ai::MAX_AUTO_STEPS {
-            self.notice = Some(tr!(
-                "ai.auto_paused",
-                n = ai::MAX_AUTO_STEPS
-            ).to_string());
-            return;
-        }
-        // Run up to the first statement that needs a human.
-        let safe: Vec<String> = sqls
-            .iter()
-            .take_while(|s| !ai::needs_confirmation(s))
-            .cloned()
-            .collect();
-        if safe.len() < sqls.len() {
-            self.notice = Some(
-                tr!("ai.destructive").into(),
-            );
-        }
-        if safe.is_empty() {
-            return;
-        }
-        if safe.iter().any(|q| ai::repeats_failure(&self.entries, q)) {
-            self.notice = Some(
-                tr!("ai.repeat_pause").into(),
-            );
+        if plan.run.is_empty() {
             return;
         }
         self.auto_steps += 1;
-        self.execute(safe, true, window, cx);
+        self.execute(plan.run, true, window, cx);
     }
 
     /// Run `sqls` in order on the active connection, appending one `Exec`
@@ -902,6 +869,10 @@ impl Render for AiChatView {
             .child(icon_btn("ai-history", IconName::Inbox, tr!("ai.history")).on_click(cx.listener(
                 |this, _, _, cx| {
                     this.show_history = !this.show_history;
+                    if this.show_history {
+                        // Pick up conversations saved by `--ai` meanwhile.
+                        this.history = ai::load_history();
+                    }
                     cx.notify();
                 },
             )))
