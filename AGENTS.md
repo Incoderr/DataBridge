@@ -33,7 +33,12 @@ cargo check --no-default-features     # must pass: mock-only build
 cargo test                            # unit tests (core, drivers, ui key tests)
 cargo run -- --mock                   # demo mode, no live database
 cargo run                             # real connections
+cargo run -- --ai <conn> [--conv last] "message"   # headless AI chat (ai_cli.rs)
 ```
+
+`--ai` runs the chat panel's round (`ai::wire`, `ai::plan_auto`) on a
+remembered connection and prints it; keep the panel and `ai_cli.rs` on
+those shared helpers rather than re-implementing the loop in either.
 
 Before finishing any Rust change, run `cargo test` and
 `cargo check --no-default-features`. CI (`.github/workflows/windows.yml`,
@@ -212,7 +217,10 @@ crate that drags in a large tree (as done for MongoDB and ClickHouse).
 - Cassandra / ScyllaDB: a `--mock` tree, token-aware routing, protocol v5,
   compression.
 - HTTP-protocol stores on `reqwest`: Turso / libSQL, Trino, Elasticsearch.
-- Query editor: result tabs, run a whole script statement by statement.
+- Query editor: result tabs; a connection pinned to the tab/chat so `BEGIN`
+  in one run and `COMMIT` in a later one share a transaction (a single
+  block already runs statement by statement on one connection —
+  `util::run_script!`, Postgres and MySQL; SQLite still sends it whole).
 - AI: "Fix with AI" on errors, explain selection, inline completions.
 - Lazy per-schema tree loading if eager `list_schemas` proves slow.
 - SSH: jump hosts / `~/.ssh/config`.
