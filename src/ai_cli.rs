@@ -22,7 +22,7 @@
 use std::io::{Read, Write};
 use std::time::Instant;
 
-use crate::core::ai::{self, AiEvent, AiMode, AutoHold, Conversation, Entry};
+use crate::core::ai::{self, AiEvent, AiMode, AutoHold, Conversation, Entry, Reasoning};
 use crate::core::model::{DbConnection, SchemaMeta};
 use crate::core::session::{CancelToken, SessionHandle};
 use crate::core::{registry, runtime, storage};
@@ -169,6 +169,8 @@ async fn chat(args: Args) -> Result<(), String> {
         let mut text = String::new();
         let mut rx = ai::stream_chat(cfg.clone(), wire);
         let mut failed = None;
+        let mut stats = None;
+        let mut reasoning = None;
         while let Some(ev) = rx.recv().await {
             match ev {
                 AiEvent::Delta(s) => {
@@ -177,6 +179,8 @@ async fn chat(args: Args) -> Result<(), String> {
                     let _ = std::io::stdout().flush();
                     text.push_str(&s);
                 }
+                AiEvent::Reasoning(s) => Reasoning::push(&mut reasoning, &s, started),
+                AiEvent::Usage(s) => stats = Some(s),
                 AiEvent::Done => break,
                 AiEvent::Error(e) => {
                     failed = Some(e);
@@ -190,8 +194,26 @@ async fn chat(args: Args) -> Result<(), String> {
             first.unwrap_or(total),
             text.chars().count()
         );
+        if let Some(s) = &stats {
+            let prompt = s.prompt.map_or("?".to_string(), |n| n.to_string());
+            let approx = if s.estimated { "~" } else { "" };
+            print!("[{prompt} -> {approx}{} tokens", s.completion);
+            if s.cache_read + s.cache_write > 0 {
+                print!(", cache {} read / {} written", s.cache_read, s.cache_write);
+            }
+            if s.reasoning > 0 {
+                print!(" ({approx}{} reasoning)", s.reasoning);
+            }
+            if let Some(v) = s.speed {
+                print!(", {approx}{v:.1} tok/s");
+            }
+            if let Some(ms) = s.first_ms {
+                print!(", first token after {:.1} s", ms as f32 / 1000.);
+            }
+            println!("]");
+        }
         if !text.is_empty() {
-            entries.push(Entry::Assistant { text });
+            entries.push(Entry::Assistant { text, stats, reasoning });
         }
         save(&conv_id, &entries);
         if let Some(e) = failed {
@@ -208,7 +230,7 @@ async fn chat(args: Args) -> Result<(), String> {
             Some(AutoHold::Repeat) => println!("\n[held: a statement that already failed was proposed again]"),
             Some(AutoHold::Destructive) => {
                 let held = ai::sql_of(match entries.last() {
-                    Some(Entry::Assistant { text }) => text,
+                    Some(Entry::Assistant { text, .. }) => text,
                     _ => "",
                 });
                 println!("\n[held: needs confirmation, not run]");

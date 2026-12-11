@@ -32,6 +32,9 @@ pub const TEXT_SM: f32 = 12.; // secondary text, toolbars, metadata
 pub const TEXT_MD: f32 = 13.; // body: tree rows, tabs, cells, menus
 pub const TEXT_LG: f32 = 14.; // emphasis, card titles
 pub const TEXT_XL: f32 = 16.; // dialog and screen titles
+/// AI chat transcript: read at length, so larger than the chrome.
+pub const TEXT_CHAT: f32 = 15.; // messages
+pub const TEXT_CHAT_CODE: f32 = 14.; // statements and their outcomes
 
 /// Icon sizes by role. Controls and strips use `size_4()` (1 rem = `MD`).
 pub const ICON_SM: f32 = 12.; // chevrons

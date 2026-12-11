@@ -15,11 +15,28 @@
 //! config dir; each provider's API key lives in the OS keyring only
 //! (`ai:<provider id>::api_key`). The pre-provider format (one `base_url`
 //! + `model`) is migrated on load.
+//!
+//! Models: `GET /models` also tells, where the server says so, a model's
+//! name, context window and reasoning levels ([`ModelInfo`]); the chosen
+//! model's entry is kept in `ai.json`. The reasoning effort is sent only
+//! when the user picked one, and a server that refuses it is reported, not
+//! silently overruled.
+//!
+//! Token statistics: every request asks for `usage`
+//! (`stream_options.include_usage`, dropped when the server rejects it) and
+//! [`Meter`] times the stream on the tokio side. An answer's [`AnswerStats`]
+//! are kept with it in `ai_history.json`; without `usage` the completion is
+//! estimated from the number of deltas.
+//!
+//! Reasoning: models that stream it (`reasoning_content` / `reasoning`) send
+//! it before the answer. It is passed on as [`AiEvent::Reasoning`] and kept
+//! with the answer ([`Reasoning`]), but never sent back to the model.
+//!
 //! Privacy: only the schema (names and types) is sent — never row data.
 
 use std::fmt::Write as _;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use tokio::sync::{mpsc, oneshot};
@@ -54,6 +71,12 @@ pub struct AiConfig {
     /// Never serialized — keyring only.
     #[serde(skip)]
     pub api_key: String,
+    /// One of [`EFFORTS`]; empty = the model's default.
+    #[serde(skip)]
+    pub effort: String,
+    /// What the server told about `model`.
+    #[serde(skip)]
+    pub info: Option<ModelInfo>,
 }
 
 impl Default for AiConfig {
@@ -63,11 +86,34 @@ impl Default for AiConfig {
             model: String::new(),
             mode: AiMode::Manual,
             api_key: String::new(),
+            effort: String::new(),
+            info: None,
         }
     }
 }
 
 impl AiConfig {
+    /// The model's name for people: the server's ("Meta: Muse Ember" →
+    /// "Muse Ember"), or the id without its vendor.
+    pub fn model_label(&self) -> &str {
+        match self.info.as_ref().and_then(|i| i.name.as_deref()) {
+            Some(name) => name.split_once(": ").map_or(name, |(_, n)| n),
+            None => self.model.rsplit('/').next().unwrap_or(&self.model),
+        }
+    }
+
+    /// Add the chosen reasoning effort to a request body.
+    fn apply_effort(&self, body: &mut serde_json::Value) {
+        if self.effort.is_empty() {
+            return;
+        }
+        if self.base_url.contains("openrouter.ai") {
+            body["reasoning"] = serde_json::json!({ "effort": self.effort });
+        } else {
+            body["reasoning_effort"] = self.effort.as_str().into();
+        }
+    }
+
     /// `<base>/<path>` with exactly one slash; a bare host gets `/v1`.
     fn endpoint(&self, path: &str) -> String {
         let mut base = self.base_url.trim().trim_end_matches('/').to_string();
@@ -77,6 +123,64 @@ impl AiConfig {
         }
         format!("{base}/{path}")
     }
+}
+
+// ---------------- models ----------------
+
+/// Reasoning levels of the OpenAI protocol, weakest first.
+pub const EFFORTS: &[&str] = &["none", "minimal", "low", "medium", "high", "xhigh", "max"];
+
+/// One entry of `GET /models`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ModelInfo {
+    pub id: String,
+    pub name: Option<String>,
+    /// Context window in tokens.
+    pub context: Option<u64>,
+    /// The [`EFFORTS`] it accepts (empty: no such control); `None` when the
+    /// server does not say.
+    pub efforts: Option<Vec<String>>,
+}
+
+impl ModelInfo {
+    fn parse(m: &serde_json::Value) -> Option<Self> {
+        // OpenRouter / Together, Groq, vLLM, Mistral, llama.cpp.
+        const CONTEXT: &[&str] = &[
+            "/context_length",
+            "/context_window",
+            "/max_model_len",
+            "/max_context_length",
+            "/meta/n_ctx",
+            "/meta/n_ctx_train",
+        ];
+        // OpenRouter: `reasoning` is there for reasoning models only, and
+        // `supported_efforts: null` means every level.
+        let efforts = match m.get("reasoning").filter(|r| r.is_object()) {
+            Some(r) => Some(match r.get("supported_efforts") {
+                Some(serde_json::Value::Array(a)) => EFFORTS
+                    .iter()
+                    .filter(|e| a.iter().any(|v| v.as_str() == Some(**e)))
+                    .map(|e| e.to_string())
+                    .collect(),
+                Some(_) => all_efforts(),
+                None => Vec::new(),
+            }),
+            None => m.get("supported_parameters").map(|_| Vec::new()),
+        };
+        Some(Self {
+            id: m.get("id")?.as_str()?.to_string(),
+            name: m.get("name").and_then(|n| n.as_str()).filter(|n| !n.is_empty()).map(str::to_string),
+            context: CONTEXT.iter().find_map(|p| m.pointer(p)?.as_u64()).filter(|n| *n > 0),
+            efforts,
+        })
+    }
+}
+
+/// The levels offered when the server does not list them. "none" is left
+/// out: many models cannot turn reasoning off.
+fn all_efforts() -> Vec<String> {
+    EFFORTS.iter().filter(|e| **e != "none").map(|e| e.to_string()).collect()
 }
 
 // ---------------- providers ----------------
@@ -117,6 +221,12 @@ pub struct Provider {
     pub base_url: String,
     #[serde(default)]
     pub model: String,
+    /// One of [`EFFORTS`]; empty = the model's default.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub effort: String,
+    /// What the server told about `model` (see [`Provider::learn`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub info: Option<ModelInfo>,
     #[serde(skip)]
     pub api_key: String,
 }
@@ -136,8 +246,28 @@ impl Provider {
             name,
             base_url: p.base_url.to_string(),
             model: String::new(),
+            effort: String::new(),
+            info: None,
             api_key: String::new(),
         }
+    }
+
+    /// Match `info` to the current model, from the server's list when it is
+    /// loaded, and forget an effort this model does not accept.
+    pub fn learn(&mut self, models: &[ModelInfo]) {
+        if let Some(m) = models.iter().find(|m| m.id == self.model) {
+            self.info = Some(m.clone());
+        } else if self.info.as_ref().is_some_and(|i| i.id != self.model) {
+            self.info = None;
+        }
+        if !self.effort.is_empty() && !self.efforts().contains(&self.effort) {
+            self.effort.clear();
+        }
+    }
+
+    /// The reasoning levels to offer for the current model.
+    pub fn efforts(&self) -> Vec<String> {
+        self.info.as_ref().and_then(|i| i.efforts.clone()).unwrap_or_else(all_efforts)
     }
 
     fn key_id(&self) -> String {
@@ -181,6 +311,8 @@ impl AiSettings {
                 model: p.model.clone(),
                 mode: self.mode,
                 api_key: p.api_key.clone(),
+                effort: p.effort.clone(),
+                info: p.info.clone(),
             },
             None => AiConfig { base_url: String::new(), mode: self.mode, ..AiConfig::default() },
         }
@@ -209,6 +341,8 @@ impl AiSettings {
             name: name.into(),
             base_url: old.base_url,
             model: old.model,
+            effort: String::new(),
+            info: None,
             api_key: String::new(),
         };
         (Self { active: p.id.clone(), providers: vec![p], mode: old.mode }, true)
@@ -296,6 +430,11 @@ pub struct ChatMessage {
 #[derive(Debug, Clone, PartialEq)]
 pub enum AiEvent {
     Delta(String),
+    /// A piece of the model's reasoning, usually before the first `Delta`.
+    Reasoning(String),
+    /// Tokens and speed of the answer, right before the final event (also
+    /// before an `Error` that interrupted an answer).
+    Usage(AnswerStats),
     Done,
     Error(String),
 }
@@ -324,8 +463,8 @@ fn http_error(status: reqwest::StatusCode, body: &str) -> String {
     format!("HTTP {status}: {}", msg.unwrap_or_else(|| body.chars().take(300).collect()))
 }
 
-/// `GET /models` → model ids (for the picker).
-pub fn list_models(cfg: AiConfig) -> oneshot::Receiver<Result<Vec<String>, DbError>> {
+/// `GET /models`, sorted by id (for the picker and [`Provider::learn`]).
+pub fn list_models(cfg: AiConfig) -> oneshot::Receiver<Result<Vec<ModelInfo>, DbError>> {
     runtime::spawn(async move {
         let client = client()?;
         let resp = authed(client.get(cfg.endpoint("models")), &cfg)
@@ -342,19 +481,15 @@ pub fn list_models(cfg: AiConfig) -> oneshot::Receiver<Result<Vec<String>, DbErr
     })
 }
 
-fn parse_models(body: &str) -> Vec<String> {
+fn parse_models(body: &str) -> Vec<ModelInfo> {
     let v: serde_json::Value = serde_json::from_str(body).unwrap_or_default();
-    let mut ids: Vec<String> = v
+    let mut models: Vec<ModelInfo> = v
         .get("data")
         .and_then(|d| d.as_array())
-        .map(|a| {
-            a.iter()
-                .filter_map(|m| m.get("id").and_then(|i| i.as_str()).map(str::to_string))
-                .collect()
-        })
+        .map(|a| a.iter().filter_map(ModelInfo::parse).collect())
         .unwrap_or_default();
-    ids.sort();
-    ids
+    models.sort_by(|a, b| a.id.cmp(&b.id));
+    models
 }
 
 /// Stream a chat completion. Dropping the receiver cancels the request
@@ -362,10 +497,15 @@ fn parse_models(body: &str) -> Vec<String> {
 pub fn stream_chat(cfg: AiConfig, messages: Vec<ChatMessage>) -> mpsc::UnboundedReceiver<AiEvent> {
     let (tx, rx) = mpsc::unbounded_channel();
     runtime::handle().spawn(async move {
-        let end = match run_stream(&cfg, messages, &tx).await {
+        let mut meter = Meter::new(Instant::now());
+        let end = match run_stream(&cfg, messages, &tx, &mut meter).await {
             Ok(()) => AiEvent::Done,
             Err(e) => AiEvent::Error(e.message().to_string()),
         };
+        if let Some(mut stats) = meter.stats(Instant::now()) {
+            stats.model = cfg.model_label().to_string();
+            let _ = tx.send(AiEvent::Usage(stats));
+        }
         let _ = tx.send(end);
     });
     rx
@@ -375,6 +515,7 @@ async fn run_stream(
     cfg: &AiConfig,
     messages: Vec<ChatMessage>,
     tx: &mpsc::UnboundedSender<AiEvent>,
+    meter: &mut Meter,
 ) -> Result<(), DbError> {
     if cfg.model.trim().is_empty() {
         return Err(DbError::new("choose a model in the AI settings first"));
@@ -384,9 +525,12 @@ async fn run_stream(
         "model": cfg.model.trim(),
         "messages": messages,
         "stream": true,
+        "stream_options": { "include_usage": true },
         "temperature": 0.2,
     });
+    cfg.apply_effort(&mut body);
     let mut resp = loop {
+        *meter = Meter::new(Instant::now());
         let resp = authed(client.post(cfg.endpoint("chat/completions")), cfg)
             .json(&body)
             .send()
@@ -397,12 +541,7 @@ async fn run_stream(
             break resp;
         }
         let text = resp.text().await.unwrap_or_default();
-        // Reasoning models (OpenAI o-series, gpt-5…) accept only the
-        // default temperature: retry once without it.
-        if status == reqwest::StatusCode::BAD_REQUEST
-            && text.contains("temperature")
-            && body.as_object_mut().and_then(|o| o.remove("temperature")).is_some()
-        {
+        if drop_rejected_field(status, &text, &mut body) {
             continue;
         }
         let mut msg = http_error(status, &text);
@@ -421,14 +560,191 @@ async fn run_stream(
         for item in sse.feed(&chunk) {
             match item {
                 SseItem::Delta(s) => {
+                    meter.token(Instant::now(), false);
                     if tx.send(AiEvent::Delta(s)).is_err() {
                         return Ok(()); // receiver dropped: cancelled
                     }
                 }
+                SseItem::Reasoning(s) => {
+                    meter.token(Instant::now(), true);
+                    if tx.send(AiEvent::Reasoning(s)).is_err() {
+                        return Ok(());
+                    }
+                }
+                SseItem::Usage(u) => meter.usage = Some(u),
                 SseItem::Done => return Ok(()),
                 SseItem::Error(e) => return Err(DbError::new(e)),
             }
         }
+    }
+}
+
+/// The server refused an optional request field: remove it from `body` and
+/// report that the request is worth repeating (once per field).
+/// - `stream_options`: older OpenAI-compatible servers;
+/// - `temperature`: reasoning models (OpenAI o-series, gpt-5…) accept only
+///   the default.
+fn drop_rejected_field(status: reqwest::StatusCode, error: &str, body: &mut serde_json::Value) -> bool {
+    use reqwest::StatusCode;
+    if !matches!(status, StatusCode::BAD_REQUEST | StatusCode::UNPROCESSABLE_ENTITY) {
+        return false;
+    }
+    let Some(body) = body.as_object_mut() else { return false };
+    [("stream_options", "stream_options"), ("include_usage", "stream_options"), ("temperature", "temperature")]
+        .iter()
+        .any(|(mention, field)| error.contains(mention) && body.remove(*field).is_some())
+}
+
+// ---------------- token statistics ----------------
+
+/// What one answer cost and how fast it came.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AnswerStats {
+    /// `AiConfig::model_label` of the model that answered.
+    pub model: String,
+    /// Tokens of the request, cached ones included; unknown when the server
+    /// sent no `usage`.
+    pub prompt: Option<u64>,
+    /// The parts of `prompt` read from and written to the server's cache.
+    pub cache_read: u64,
+    pub cache_write: u64,
+    /// Tokens of the answer, reasoning included.
+    pub completion: u64,
+    /// The part of `completion` spent on reasoning.
+    pub reasoning: u64,
+    /// `completion` is the number of deltas, not the server's count.
+    pub estimated: bool,
+    /// Request → first token (reasoning counts, when it is streamed).
+    pub first_ms: Option<u64>,
+    /// Request → end of the answer.
+    pub total_ms: Option<u64>,
+    /// Tokens per second between the first and the last token; `None` when
+    /// the answer came at once.
+    pub speed: Option<f32>,
+}
+
+impl AnswerStats {
+    /// Context the conversation takes after this answer.
+    pub fn context(&self) -> Option<u64> {
+        Some(self.prompt? + self.completion)
+    }
+}
+
+/// The newest answer's statistics.
+pub fn last_stats(entries: &[Entry]) -> Option<&AnswerStats> {
+    entries.iter().rev().find_map(|e| match e {
+        Entry::Assistant { stats, .. } => stats.as_ref(),
+        _ => None,
+    })
+}
+
+/// Prompt and completion tokens summed over the answers of a transcript; `None` without any statistics.
+/// `estimated` when any part of the sum is estimated or unknown.
+pub fn total_stats(entries: &[Entry]) -> Option<AnswerStats> {
+    let mut sum: Option<AnswerStats> = None;
+    for e in entries {
+        let Entry::Assistant { stats: Some(s), .. } = e else { continue };
+        let t = sum.get_or_insert_default();
+        if let Some(p) = s.prompt {
+            *t.prompt.get_or_insert(0) += p;
+        }
+        t.completion += s.completion;
+        t.estimated |= s.estimated || s.prompt.is_none();
+    }
+    sum
+}
+
+/// The `usage` object of a chunk.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+struct Usage {
+    prompt: Option<u64>,
+    cache_read: u64,
+    cache_write: u64,
+    completion: u64,
+    reasoning: u64,
+}
+
+impl Usage {
+    fn parse(chunk: &serde_json::Value) -> Option<Self> {
+        let u = chunk.get("usage")?;
+        let n = |path: &str| u.pointer(path).and_then(|n| n.as_u64());
+        let (prompt, completion) = (n("/prompt_tokens"), n("/completion_tokens"));
+        if prompt.is_none() && completion.is_none() {
+            return None;
+        }
+        let completion = completion.unwrap_or(0);
+        // xAI and Gemini leave reasoning out of `completion_tokens`; only
+        // the total has it.
+        let hidden = match (prompt, n("/total_tokens")) {
+            (Some(p), Some(total)) => total.saturating_sub(p + completion),
+            _ => 0,
+        };
+        Some(Usage {
+            prompt,
+            cache_read: n("/prompt_tokens_details/cached_tokens")
+                .or(n("/prompt_cache_hit_tokens")) // DeepSeek
+                .unwrap_or(0),
+            cache_write: n("/prompt_tokens_details/cache_write_tokens").unwrap_or(0),
+            completion: completion + hidden,
+            reasoning: n("/completion_tokens_details/reasoning_tokens").unwrap_or(0).max(hidden),
+        })
+    }
+}
+
+/// Clock and token counter of one request.
+struct Meter {
+    sent: Instant,
+    /// Arrival of the first and the latest token.
+    span: Option<(Instant, Instant)>,
+    deltas: u64,
+    reasoning_deltas: u64,
+    usage: Option<Usage>,
+}
+
+impl Meter {
+    /// Shorter answers came in one burst: a speed would be noise.
+    const MIN_SPAN: Duration = Duration::from_millis(100);
+
+    fn new(sent: Instant) -> Self {
+        Self { sent, span: None, deltas: 0, reasoning_deltas: 0, usage: None }
+    }
+
+    fn token(&mut self, now: Instant, reasoning: bool) {
+        self.span = Some((self.span.map_or(now, |(first, _)| first), now));
+        self.deltas += 1;
+        self.reasoning_deltas += reasoning as u64;
+    }
+
+    /// The answer ended `now`.
+    fn stats(&self, now: Instant) -> Option<AnswerStats> {
+        if self.span.is_none() && self.usage.is_none() {
+            return None;
+        }
+        // Some servers send a `usage` of zeros.
+        let counted = self.usage.filter(|u| u.completion > 0 || self.deltas == 0);
+        let (completion, reasoning) =
+            counted.map_or((self.deltas, self.reasoning_deltas), |u| (u.completion, u.reasoning));
+        // Reasoning that was not streamed happened before the first token.
+        let timed = if self.reasoning_deltas == 0 { completion.saturating_sub(reasoning) } else { completion };
+        let speed = self
+            .span
+            .map(|(first, last)| last - first)
+            .filter(|d| *d >= Self::MIN_SPAN)
+            .map(|d| timed as f32 / d.as_secs_f32());
+        let usage = self.usage.unwrap_or_default();
+        Some(AnswerStats {
+            model: String::new(),
+            prompt: usage.prompt.filter(|n| *n > 0),
+            cache_read: usage.cache_read,
+            cache_write: usage.cache_write,
+            completion,
+            reasoning,
+            estimated: counted.is_none(),
+            first_ms: self.span.map(|(first, _)| (first - self.sent).as_millis() as u64),
+            total_ms: Some((now - self.sent).as_millis() as u64),
+            speed,
+        })
     }
 }
 
@@ -437,6 +753,8 @@ async fn run_stream(
 #[derive(Debug, PartialEq)]
 enum SseItem {
     Delta(String),
+    Reasoning(String),
+    Usage(Usage),
     Done,
     Error(String),
 }
@@ -472,12 +790,23 @@ impl SseParser {
                 out.push(SseItem::Error(msg.to_string()));
                 continue;
             }
-            if let Some(s) = v
-                .pointer("/choices/0/delta/content")
-                .and_then(|c| c.as_str())
-                .filter(|s| !s.is_empty())
-            {
-                out.push(SseItem::Delta(s.to_string()));
+            let delta = |key: &str| {
+                v.pointer("/choices/0/delta")
+                    .and_then(|d| d.get(key))
+                    .and_then(|s| s.as_str())
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
+            };
+            // Two names for the same text; some servers send both.
+            if let Some(s) = delta("reasoning_content").or_else(|| delta("reasoning")) {
+                out.push(SseItem::Reasoning(s));
+            }
+            if let Some(s) = delta("content") {
+                out.push(SseItem::Delta(s));
+            }
+            // Usually its own last chunk with no choices.
+            if let Some(u) = Usage::parse(&v) {
+                out.push(SseItem::Usage(u));
             }
         }
         out
@@ -718,13 +1047,39 @@ pub fn find_table(schemas: &[SchemaMeta], schema: Option<&str>, name: &str) -> O
 
 // ---------------- conversations ----------------
 
+/// What a model thought before its answer, when the server streams it.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct Reasoning {
+    pub text: String,
+    /// Request → last piece of reasoning.
+    pub ms: u64,
+}
+
+impl Reasoning {
+    /// Add a streamed piece to an answer's reasoning; the request was sent
+    /// at `sent`.
+    pub fn push(slot: &mut Option<Self>, piece: &str, sent: Instant) {
+        let r = slot.get_or_insert_default();
+        r.text.push_str(piece);
+        r.ms = sent.elapsed().as_millis() as u64;
+    }
+}
+
 /// One transcript entry. `Exec` records a statement the user or the
 /// assistant ran and its outcome; it reaches the model as a user message.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "lowercase")]
 pub enum Entry {
     User { text: String },
-    Assistant { text: String },
+    Assistant {
+        text: String,
+        /// Absent in older files and for answers that were stopped.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        stats: Option<AnswerStats>,
+        /// Shown to the user only (`to_wire` leaves it out).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reasoning: Option<Reasoning>,
+    },
     Exec { sql: String, ok: bool, outcome: String },
 }
 
@@ -732,7 +1087,7 @@ impl Entry {
     pub fn to_wire(&self) -> ChatMessage {
         match self {
             Entry::User { text } => ChatMessage { role: Role::User, content: text.clone() },
-            Entry::Assistant { text } => ChatMessage { role: Role::Assistant, content: text.clone() },
+            Entry::Assistant { text, .. } => ChatMessage { role: Role::Assistant, content: text.clone() },
             Entry::Exec { sql, ok, outcome } => ChatMessage {
                 role: Role::User,
                 content: format!(
@@ -982,7 +1337,7 @@ pub struct AutoPlan {
 /// `steps_done` rounds since the user's last message.
 pub fn plan_auto(entries: &[Entry], steps_done: usize) -> AutoPlan {
     let sqls = match entries.last() {
-        Some(Entry::Assistant { text }) => sql_of(text),
+        Some(Entry::Assistant { text, .. }) => sql_of(text),
         _ => Vec::new(),
     };
     if sqls.is_empty() {
@@ -1090,7 +1445,72 @@ mod tests {
     #[test]
     fn models_are_sorted_ids() {
         let body = r#"{"object":"list","data":[{"id":"qwen2.5-coder:7b"},{"id":"llama3.2"}]}"#;
-        assert_eq!(parse_models(body), vec!["llama3.2", "qwen2.5-coder:7b"]);
+        let ids: Vec<String> = parse_models(body).into_iter().map(|m| m.id).collect();
+        assert_eq!(ids, ["llama3.2", "qwen2.5-coder:7b"]);
+    }
+
+    #[test]
+    fn models_tell_context_name_and_efforts() {
+        let models = parse_models(
+            r#"{"data":[
+                {"id":"a/muse:free","name":"Meta: Muse (free)","context_length":1048576,"supported_parameters":[],
+                 "reasoning":{"supported_efforts":["max","high","low"]}},
+                {"id":"b/any","supported_parameters":[],"reasoning":{"supported_efforts":null}},
+                {"id":"c/plain","supported_parameters":["temperature"]},
+                {"id":"d","max_model_len":32768}]}"#,
+        );
+        let mut p = Provider::from_preset(&PRESETS[0], &[]);
+        let mut pick = |id: &str, effort: &str| {
+            p.model = id.into();
+            p.effort = effort.into();
+            p.learn(&models);
+            (p.efforts(), p.effort.clone(), p.info.as_ref().and_then(|i| i.context))
+        };
+        let own = |l: &[&str]| l.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(pick("a/muse:free", "low"), (own(&["low", "high", "max"]), "low".into(), Some(1048576)));
+        assert_eq!(pick("a/muse:free", "medium").1, "", "unsupported effort is forgotten");
+        assert_eq!(pick("b/any", "").0, all_efforts());
+        assert_eq!(pick("c/plain", "high"), (Vec::new(), String::new(), None));
+        assert_eq!(pick("d", "high"), (all_efforts(), "high".into(), Some(32768)));
+        assert_eq!(pick("typed-by-hand", "high"), (all_efforts(), "high".into(), None));
+
+        p.model = "a/muse:free".into();
+        p.learn(&models);
+        let mut s = AiSettings { active: p.id.clone(), providers: vec![p], mode: AiMode::Manual };
+        assert_eq!(s.config().model_label(), "Muse (free)");
+        s.providers[0].info = None;
+        assert_eq!(s.config().model_label(), "muse:free");
+    }
+
+    #[test]
+    fn effort_is_sent_the_way_the_server_reads_it() {
+        let body = |base_url: &str, effort: &str| {
+            let mut b = serde_json::json!({});
+            AiConfig { base_url: base_url.into(), effort: effort.into(), ..Default::default() }.apply_effort(&mut b);
+            b
+        };
+        assert_eq!(body("https://openrouter.ai/api/v1", ""), serde_json::json!({}));
+        assert_eq!(
+            body("https://openrouter.ai/api/v1", "low"),
+            serde_json::json!({ "reasoning": { "effort": "low" } })
+        );
+        assert_eq!(body("https://api.openai.com/v1", "max"), serde_json::json!({ "reasoning_effort": "max" }));
+    }
+
+    #[test]
+    fn usage_reads_cache_and_reasoning_outside_the_completion() {
+        let parse = |s: &str| Usage::parse(&serde_json::from_str(s).unwrap()).unwrap();
+        let u = parse(
+            r#"{"usage":{"prompt_tokens":6659,"completion_tokens":54,"total_tokens":6713,
+                "prompt_tokens_details":{"cached_tokens":2932,"cache_write_tokens":7},
+                "completion_tokens_details":{"reasoning_tokens":39}}}"#,
+        );
+        assert_eq!((u.cache_read, u.cache_write, u.completion, u.reasoning), (2932, 7, 54, 39));
+        let u = parse(
+            r#"{"usage":{"prompt_tokens":10,"completion_tokens":5,"total_tokens":35,
+                "completion_tokens_details":{"reasoning_tokens":20}}}"#,
+        );
+        assert_eq!((u.completion, u.reasoning), (25, 20));
     }
 
     #[test]
@@ -1201,10 +1621,144 @@ SELECT 2
     }
 
     #[test]
+    fn sse_reads_usage_and_reasoning() {
+        let mut p = SseParser::default();
+        let got = p.feed(
+            br#"data: {"choices":[{"delta":{"reasoning_content":"hm"}}],"usage":null}
+data: {"choices":[{"delta":{"content":"","reasoning":"so","reasoning_content":"so"}}]}
+data: {"choices":[{"delta":{"content":"Hi","reasoning":"."}}]}
+data: {"choices":[],"usage":{"prompt_tokens":1240,"completion_tokens":860,"completion_tokens_details":{"reasoning_tokens":300}}}
+data: [DONE]
+"#,
+        );
+        let usage = Usage { prompt: Some(1240), completion: 860, reasoning: 300, ..Default::default() };
+        assert_eq!(
+            got,
+            vec![
+                SseItem::Reasoning("hm".into()),
+                SseItem::Reasoning("so".into()),
+                SseItem::Reasoning(".".into()),
+                SseItem::Delta("Hi".into()),
+                SseItem::Usage(usage),
+                SseItem::Done
+            ]
+        );
+    }
+
+    #[test]
+    fn meter_counts_speed_and_estimates_without_usage() {
+        let t0 = Instant::now();
+        let at = |ms| t0 + Duration::from_millis(ms);
+        let mut m = Meter::new(t0);
+        assert_eq!(m.stats(t0), None);
+        for ms in [3000, 4000, 5000] {
+            m.token(at(ms), false);
+        }
+        let s = m.stats(at(6000)).unwrap();
+        assert_eq!((s.prompt, s.completion, s.estimated, s.first_ms), (None, 3, true, Some(3000)));
+        assert_eq!((s.speed, s.total_ms, s.context()), (Some(1.5), Some(6000), None));
+
+        // Hidden reasoning ran before the first token: not part of the speed.
+        m.usage = Some(Usage { prompt: Some(10), completion: 100, reasoning: 20, ..Default::default() });
+        let s = m.stats(at(6000)).unwrap();
+        assert_eq!((s.prompt, s.completion, s.estimated, s.speed), (Some(10), 100, false, Some(40.)));
+
+        // A single burst has no speed.
+        let mut m = Meter::new(t0);
+        m.token(at(500), false);
+        assert_eq!(m.stats(at(6000)).unwrap().speed, None);
+    }
+
+    #[test]
+    fn totals_add_up_and_stay_marked_as_estimates() {
+        let answer = |prompt, completion, estimated| Entry::Assistant {
+            text: "x".into(),
+            stats: Some(AnswerStats { prompt, completion, estimated, speed: Some(9.), ..Default::default() }),
+            reasoning: None,
+        };
+        assert_eq!(total_stats(&[Entry::User { text: "q".into() }]), None);
+        let t = total_stats(&[answer(Some(10), 5, false), answer(Some(20), 7, false)]).unwrap();
+        assert_eq!((t.prompt, t.completion, t.estimated, t.speed), (Some(30), 12, false, None));
+        let t = total_stats(&[answer(Some(10), 5, false), answer(None, 7, true)]).unwrap();
+        assert_eq!((t.prompt, t.completion, t.estimated), (Some(10), 12, true));
+    }
+
+    #[test]
+    fn old_history_without_stats_loads() {
+        let e: Entry = serde_json::from_str(r#"{"kind":"assistant","text":"hi"}"#).unwrap();
+        assert_eq!(e, Entry::Assistant { text: "hi".into(), stats: None, reasoning: None });
+    }
+
+    #[test]
+    fn reasoning_is_kept_but_not_sent_back() {
+        let mut reasoning = None;
+        for piece in ["the user ", "wants orders"] {
+            Reasoning::push(&mut reasoning, piece, Instant::now());
+        }
+        assert_eq!(reasoning.as_ref().unwrap().text, "the user wants orders");
+        let w = Entry::Assistant { text: "ok".into(), stats: None, reasoning }.to_wire();
+        assert_eq!(w.content, "ok");
+    }
+
+    /// A server that refuses `stream_options` gets the request again without it.
+    #[test]
+    fn stream_retries_without_stream_options() {
+        use std::io::{BufRead, BufReader, Read, Write};
+        runtime::init();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base_url = format!("http://{}/v1", listener.local_addr().unwrap());
+        let server = std::thread::spawn(move || {
+            let replies = [
+                ("400 Bad Request", r#"{"error":{"message":"Unknown field: stream_options"}}"#),
+                ("200 OK", "data: {\"choices\":[{\"delta\":{\"content\":\"Hi\"}}]}\n\ndata: [DONE]\n\n"),
+            ];
+            replies.map(|(status, reply)| {
+                let (mut sock, _) = listener.accept().unwrap();
+                let mut r = BufReader::new(sock.try_clone().unwrap());
+                let mut len = 0;
+                loop {
+                    let mut line = String::new();
+                    r.read_line(&mut line).unwrap();
+                    if line.trim().is_empty() {
+                        break;
+                    }
+                    if let Some(n) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                        len = n.trim().parse().unwrap();
+                    }
+                }
+                let mut body = vec![0; len];
+                r.read_exact(&mut body).unwrap();
+                write!(
+                    sock,
+                    "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}",
+                    reply.len()
+                )
+                .unwrap();
+                serde_json::from_slice::<serde_json::Value>(&body).unwrap()
+            })
+        });
+        let cfg = AiConfig { base_url, model: "m".into(), ..Default::default() };
+        let mut rx = stream_chat(cfg, Vec::new());
+        assert_eq!(rx.blocking_recv(), Some(AiEvent::Delta("Hi".into())));
+        assert!(matches!(
+            rx.blocking_recv(),
+            Some(AiEvent::Usage(AnswerStats { completion: 1, estimated: true, .. }))
+        ));
+        assert_eq!(rx.blocking_recv(), Some(AiEvent::Done));
+        let [first, second] = server.join().unwrap();
+        assert_eq!(first["stream_options"]["include_usage"], true);
+        assert!(second.get("stream_options").is_none() && second.get("temperature").is_some());
+    }
+
+    #[test]
     fn history_round_trips_and_titles() {
         let entries = vec![
             Entry::User { text: "create   20\norders please".into() },
-            Entry::Assistant { text: "```sql\nSELECT 1\n```".into() },
+            Entry::Assistant {
+                text: "```sql\nSELECT 1\n```".into(),
+                stats: Some(AnswerStats { prompt: Some(1240), completion: 860, speed: Some(42.5), ..Default::default() }),
+                reasoning: Some(Reasoning { text: "one query".into(), ms: 4200 }),
+            },
             Entry::Exec { sql: "SELECT 1".into(), ok: true, outcome: "1 row(s)".into() },
         ];
         let c = Conversation { id: "a".into(), title: Conversation::derive_title(&entries), updated: 1, entries };
@@ -1285,7 +1839,7 @@ FROM t;".into(),
 
     fn answer(sqls: &[&str]) -> Entry {
         let text = sqls.iter().map(|s| format!("```sql\n{s}\n```\n")).collect::<String>();
-        Entry::Assistant { text }
+        Entry::Assistant { text, stats: None, reasoning: None }
     }
 
     #[test]
@@ -1301,7 +1855,7 @@ FROM t;".into(),
     fn auto_plan_stops_on_step_limit_repeats_and_plain_text() {
         let e = vec![answer(&["SELECT 1"])];
         assert_eq!(plan_auto(&e, MAX_AUTO_STEPS).hold, Some(AutoHold::StepLimit));
-        assert_eq!(plan_auto(&[Entry::Assistant { text: "hi".into() }], 0), AutoPlan::default());
+        assert_eq!(plan_auto(&[Entry::Assistant { text: "hi".into(), stats: None, reasoning: None }], 0), AutoPlan::default());
         let e = vec![
             Entry::Exec { sql: "SELECT 1;".into(), ok: false, outcome: "boom".into() },
             answer(&["select   1"]),
@@ -1324,7 +1878,7 @@ FROM t;".into(),
         let w = wire(None, &[], &[user.clone()]);
         assert_eq!(w[0].role, Role::System);
         assert!(w[1].content.ends_with("(Отвечай на русском языке.)"));
-        let w = wire(None, &[], &[user, Entry::Assistant { text: "ok".into() }]);
+        let w = wire(None, &[], &[user, Entry::Assistant { text: "ok".into(), stats: None, reasoning: None }]);
         assert!(!w.iter().any(|m| m.content.contains("Отвечай")));
     }
 }

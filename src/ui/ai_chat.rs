@@ -26,6 +26,27 @@
 //!   open those workspace tabs when the answer finishes; the chips
 //!   stay in the transcript to reopen them.
 //!
+//! The assistant's prose (`Block::Text`) is Markdown, drawn by the kit's
+//! `TextView` (`prose`). It is model output, so images are never loaded and
+//! only web / mail links open. User messages stay plain text.
+//!
+//! Until the first text arrives the answer reads "thinking…" with the seconds
+//! since the request (`start_clock`). Reasoning the server streams sits above
+//! the answer, folded (`render_reasoning`); it opens while still growing.
+//! Unfolded, it is at most `REASONING_MAX_H` tall and scrolls on its own
+//! (following its end while the model still thinks).
+//!
+//! Scrolling (`StickyScroll`): the transcript follows new text only while
+//! it is at the bottom; scrolled up, it stays put and offers "To latest".
+//! Sending always returns to the bottom.
+//!
+//! Under an answer: model · time · speed (`stats_line`). The header's ring
+//! shows how full the context window is and opens the token details of the
+//! newest answer (`context_rows`). The composer names the model (click:
+//! settings) and picks its reasoning effort, when the model has one. The
+//! window size and the efforts come from the server's model list, fetched
+//! quietly with the first message when not known yet (`ensure_info`).
+//!
 //! Conversations persist in `ai_history.json` (history list in the
 //! header). Enter sends, Shift+Enter inserts a newline (chat convention). Streaming and
 //! execution are stale-guarded by `send_id` (same pattern as
@@ -34,22 +55,30 @@
 
 use std::collections::HashMap;
 use std::rc::Rc;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use gpui::prelude::*;
 use gpui::{
-    ClipboardItem, Context, Entity, FontWeight, Hsla, IntoElement, ParentElement, Render,
-    ScrollHandle, SharedString, Styled, Subscription, Task, WeakEntity, Window, div, px,
+    Anchor, ClipboardItem, Context, Entity, FontWeight, Hsla, Image, ImageSource, IntoElement, Overflow,
+    ParentElement, Pixels, Render, ScrollHandle, SharedString, StyleRefinement, Styled, Subscription, Task, WeakEntity, Window, div, point, px,
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
+use gpui_component::menu::{DropdownMenu as _, PopupMenuItem};
+use gpui_component::popover::Popover;
+use gpui_component::progress::ProgressCircle;
+use gpui_component::scroll::{ScrollableElement, Scrollbar, ScrollbarMode};
 use gpui_component::select::{SearchableVec, Select, SelectEvent, SelectState};
+use gpui_component::text::{TextView, TextViewStyle};
 use gpui_component::{Disableable, Icon, IconName, Sizable, h_flex, v_flex};
 
 use crate::core::ai::{
-    self, AiConfig, AiEvent, AiMode, AiSettings, AutoHold, Block, Conversation, Entry,
-    OpenTarget, PRESETS, Provider,
+    self, AiConfig, AiEvent, AiMode, AiSettings, AnswerStats, AutoHold, Block, Conversation,
+    Entry, ModelInfo, OpenTarget, PRESETS, Provider, Reasoning,
 };
 use crate::core::chart::{self, ChartData, ChartRequest, ChartSpec};
+use crate::core::model::group_digits;
 use crate::core::session::CancelToken;
 
 use crate::ui::app::DataBridge;
@@ -74,8 +103,10 @@ pub struct AiChatView {
     history: Vec<Conversation>,
     show_history: bool,
     input: Entity<TextareaState>,
-    scroll: ScrollHandle,
+    scroll: StickyScroll,
     streaming: bool,
+    /// When the current answer was asked for.
+    asked: Instant,
     /// Statements are being executed (manual Run or an Auto round).
     running: bool,
     send_id: u64,
@@ -90,6 +121,9 @@ pub struct AiChatView {
     /// Stale guard of chart queries: bumped whenever the transcript is
     /// replaced or truncated (the indexes would point elsewhere).
     chart_gen: u64,
+    /// Answers (entry index) whose reasoning is unfolded, with the fold's
+    /// own scroll position (it is `REASONING_MAX_H` tall at most).
+    open_reasoning: HashMap<usize, StickyScroll>,
     error: Option<String>,
     notice: Option<String>,
     // settings
@@ -100,7 +134,7 @@ pub struct AiChatView {
     base_url: Entity<InputState>,
     model: Entity<InputState>,
     api_key: Entity<InputState>,
-    models: Vec<String>,
+    models: Vec<ModelInfo>,
     models_loading: bool,
     models_gen: u64,
     /// The server's models: a searchable dropdown instead of one button
@@ -120,6 +154,203 @@ fn is_ddl(sql: &str) -> bool {
     crate::core::model::changes_schema(sql)
 }
 
+/// Height of unfolded reasoning; longer reasoning scrolls inside the fold.
+const REASONING_MAX_H: f32 = 240.;
+
+/// How close to the end counts as "at the bottom": about a line of text.
+const BOTTOM_ZONE: Pixels = px(24.);
+
+/// A scroll position that sticks to the end of growing content until the
+/// user scrolls up.
+struct StickyScroll {
+    handle: ScrollHandle,
+    follow: bool,
+    /// Offset seen by the previous `sync`.
+    last: Pixels,
+    /// The next frame grows without being followed.
+    hold: bool,
+}
+
+impl StickyScroll {
+    fn new() -> Self {
+        Self { handle: ScrollHandle::new(), follow: true, last: px(0.), hold: false }
+    }
+
+    /// Distance to the end as of the last frame, plus what the user
+    /// scrolled since (offsets are negative).
+    fn distance(&self) -> Pixels {
+        self.handle.max_offset().y + self.handle.offset().y
+    }
+
+    /// Call in every render that draws the content. A following frame ends
+    /// exactly at the bottom, so any distance means the user went up;
+    /// coming back down, the last line is close enough.
+    fn sync(&mut self) {
+        let offset = self.handle.offset().y;
+        if std::mem::take(&mut self.hold) {
+            self.follow = false;
+            self.last = offset;
+            return;
+        }
+        let distance = self.distance();
+        self.follow = distance <= px(1.) || (!self.follow && offset < self.last && distance <= BOTTOM_ZONE);
+        self.last = offset;
+        if self.follow {
+            // Applied in this frame's layout, so it includes what just grew.
+            self.handle.scroll_to_bottom();
+        }
+    }
+
+    /// The user unfolds something: keep it where it is instead of running
+    /// to the end of what appears.
+    fn hold(&mut self) {
+        self.hold = true;
+    }
+
+    /// Go to the end and follow it (from the next render on).
+    fn to_bottom(&mut self) {
+        self.handle.set_offset(point(px(0.), -self.handle.max_offset().y));
+        self.follow = true;
+        self.hold = false;
+    }
+
+    /// Far enough from the end to offer the way back.
+    fn is_away(&self) -> bool {
+        !self.follow && self.distance() > BOTTOM_ZONE
+    }
+}
+
+/// Thousands and decimal separators of the UI language.
+fn separators(locale: &str) -> (&'static str, &'static str) {
+    match locale {
+        "ru" | "fr" => ("\u{a0}", ","),
+        "de" | "es" | "pt-BR" => (".", ","),
+        _ => (",", "."),
+    }
+}
+
+fn count(n: u64) -> String {
+    group_digits(n).replace(',', separators(&rust_i18n::locale()).0)
+}
+
+fn decimal(v: f32) -> String {
+    format!("{v:.1}").replace('.', separators(&rust_i18n::locale()).1)
+}
+
+/// `1,240 → 860`, with `≈` before an estimate.
+fn token_flow(s: &AnswerStats) -> String {
+    let approx = if s.estimated { "≈" } else { "" };
+    match s.prompt {
+        Some(p) => format!("{} → {approx}{}", count(p), count(s.completion)),
+        None => format!("{approx}{}", count(s.completion)),
+    }
+}
+
+/// The line under an answer: model · time · speed.
+fn stats_line(s: &AnswerStats) -> String {
+    let mut parts = Vec::new();
+    if !s.model.is_empty() {
+        parts.push(s.model.clone());
+    }
+    if let Some(ms) = s.total_ms {
+        parts.push(seconds(ms));
+    }
+    if let Some(v) = s.speed {
+        let approx = if s.estimated { "≈" } else { "" };
+        let v = if v < 10. { decimal(v) } else { count(v.round() as u64) };
+        parts.push(tr!("ai.stats_speed", n = format!("{approx}{v}")).to_string());
+    }
+    parts.join(" · ")
+}
+
+/// `3.1 s`, whole seconds from ten on.
+fn seconds(ms: u64) -> String {
+    let s = ms as f32 / 1000.;
+    let n = if s < 9.95 { decimal(s) } else { count(s.round() as u64) };
+    tr!("ai.stats_time", n = n).to_string()
+}
+
+/// "thinking… 12 s"; the first second goes without a number.
+fn thinking_label(elapsed: Duration) -> String {
+    match elapsed.as_secs() {
+        0 => tr!("ai.thinking").to_string(),
+        s => format!("{} {}", tr!("ai.thinking"), tr!("ai.stats_time", n = count(s))),
+    }
+}
+
+/// Share of the context window in use, in whole percent; anything counts as
+/// at least 1.
+fn usage_percent(used: u64, limit: u64) -> u64 {
+    ((used as f64 / limit.max(1) as f64 * 100.).round() as u64).max((used > 0) as u64)
+}
+
+/// The context panel: label and value. The parts do not overlap: input is
+/// without the cache, output without reasoning, and all add up to the total.
+fn context_rows(
+    last: Option<&AnswerStats>,
+    limit: Option<u64>,
+    total: Option<&AnswerStats>,
+) -> Vec<(SharedString, String)> {
+    let dash = || "—".to_string();
+    let approx = if last.is_some_and(|s| s.estimated) { "≈" } else { "" };
+    let out = |f: fn(&AnswerStats) -> u64| last.map_or_else(dash, |s| format!("{approx}{}", count(f(s))));
+    // Only the server's `usage` knows these.
+    let known = last.filter(|s| s.prompt.is_some());
+    let used = last.and_then(|s| s.context());
+    vec![
+        (tr!("ai.ctx_limit"), limit.map_or_else(dash, count)),
+        (tr!("ai.ctx_total"), used.map_or_else(dash, |n| format!("{approx}{}", count(n)))),
+        (
+            tr!("ai.ctx_usage"),
+            used.zip(limit).map_or_else(dash, |(n, l)| format!("{approx}{}%", usage_percent(n, l))),
+        ),
+        (
+            tr!("ai.ctx_input"),
+            known.map_or_else(dash, |s| {
+                count(s.prompt.unwrap_or(0).saturating_sub(s.cache_read + s.cache_write))
+            }),
+        ),
+        (tr!("ai.ctx_output"), out(|s| s.completion.saturating_sub(s.reasoning))),
+        (tr!("ai.ctx_reasoning"), out(|s| s.reasoning)),
+        (
+            tr!("ai.ctx_cache"),
+            known.map_or_else(dash, |s| format!("{} / {}", count(s.cache_read), count(s.cache_write))),
+        ),
+        (tr!("ai.ctx_first"), last.and_then(|s| s.first_ms).map_or_else(dash, seconds)),
+        (tr!("ai.ctx_conversation"), total.map_or_else(dash, token_flow)),
+    ]
+}
+
+/// "xhigh" → "Xhigh"; the levels are protocol words and stay untranslated.
+fn effort_label(effort: &str) -> SharedString {
+    let mut c = effort.chars();
+    match c.next() {
+        Some(first) => format!("{}{}", first.to_uppercase(), c.as_str()).into(),
+        None => tr!("ai.effort_default"),
+    }
+}
+
+/// Links of an answer that may open: never `file:`, UNC paths or app schemes.
+fn is_safe_link(url: &str) -> bool {
+    let url = url.trim().to_ascii_lowercase();
+    ["https://", "http://", "mailto:"].iter().any(|s| url.starts_with(s))
+}
+
+/// The assistant's prose as Markdown. Wide tables scroll sideways: the
+/// panel is narrow.
+fn prose(id: SharedString, text: String) -> TextView {
+    let mut table = StyleRefinement::default();
+    table.overflow.x = Some(Overflow::Scroll);
+    TextView::markdown(id, text)
+        .style(TextViewStyle::default().table(table))
+        // Fetching an image would let an answer send data to its URL.
+        .image_source(|_| ImageSource::Image(Arc::new(Image::empty())))
+        .on_link_click(|url, _, _, cx| {
+            if is_safe_link(url) {
+                cx.open_url(url);
+            }
+        })
+}
 
 /// At most `n` lines of `s`, with a marker when something was cut.
 fn clip_lines(s: &str, n: usize) -> String {
@@ -191,8 +422,9 @@ impl AiChatView {
             history: ai::load_history(),
             show_history: false,
             input,
-            scroll: ScrollHandle::new(),
+            scroll: StickyScroll::new(),
             streaming: false,
+            asked: Instant::now(),
             running: false,
             send_id: 0,
             exec_cancel: None,
@@ -200,6 +432,7 @@ impl AiChatView {
             auto_steps: 0,
             charts: HashMap::new(),
             chart_gen: 0,
+            open_reasoning: HashMap::new(),
             error: None,
             notice: None,
             show_settings,
@@ -227,8 +460,8 @@ impl AiChatView {
         AiConfig {
             base_url: self.base_url.read(cx).value().trim().to_string(),
             model: self.model.read(cx).value().trim().to_string(),
-            mode: self.cfg.mode,
             api_key: self.api_key.read(cx).value().trim().to_string(),
+            ..self.cfg.clone()
         }
     }
 
@@ -243,6 +476,7 @@ impl AiChatView {
         p.base_url = form.base_url;
         p.model = form.model;
         p.api_key = form.api_key;
+        p.learn(&self.models);
         let p = p.clone();
         ai::save_key(&p);
         ai::save_settings(&self.settings);
@@ -270,7 +504,25 @@ impl AiChatView {
         if form.base_url.is_empty() || (needs_key && form.api_key.is_empty()) {
             return;
         }
-        self.fetch_models(window, cx);
+        self.fetch_models(false, window, cx);
+    }
+
+    /// Learn the current model's context window and efforts, unless known.
+    fn ensure_info(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let model = self.cfg.model.trim();
+        if model.is_empty() || self.cfg.info.is_some() || !self.models.is_empty() || self.models_loading {
+            return;
+        }
+        self.fetch_models(true, window, cx);
+    }
+
+    fn set_effort(&mut self, effort: String, cx: &mut Context<Self>) {
+        if let Some(p) = self.settings.active_mut() {
+            p.effort = effort;
+            ai::save_settings(&self.settings);
+            self.cfg = self.settings.config();
+        }
+        cx.notify();
     }
 
     fn save_settings(&mut self, cx: &mut Context<Self>) {
@@ -353,11 +605,14 @@ impl AiChatView {
         cx.notify();
     }
 
-    fn fetch_models(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// `quiet`: a background lookup, which leaves the error line alone.
+    fn fetch_models(&mut self, quiet: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.models_gen += 1;
         let id = self.models_gen;
         self.models_loading = true;
-        self.error = None;
+        if !quiet {
+            self.error = None;
+        }
         cx.notify();
         let rx = ai::list_models(self.read_settings(cx));
         cx.spawn_in(window, async move |this, cx| {
@@ -369,14 +624,22 @@ impl AiChatView {
                     }
                     v.models_loading = false;
                     match res {
+                        Ok(Err(_)) | Err(_) if quiet => {}
+                        Ok(Ok(list)) if list.is_empty() && quiet => {}
                         Ok(Ok(list)) if list.is_empty() => v.error = Some(tr!("ai.no_models").into()),
                         Ok(Ok(list)) => {
                             let current = v.model.read(cx).value().trim().to_string();
                             v.model_select.update(cx, |s, cx| {
-                                s.set_items(SearchableVec::new(list.clone()), window, cx);
+                                let ids: Vec<String> = list.iter().map(|m| m.id.clone()).collect();
+                                s.set_items(SearchableVec::new(ids), window, cx);
                                 s.set_selected_value(&current, window, cx);
                             });
                             v.models = list;
+                            if let Some(p) = v.settings.active_mut() {
+                                p.learn(&v.models);
+                                ai::save_settings(&v.settings);
+                                v.cfg = v.settings.config();
+                            }
                         }
                         Ok(Err(e)) => v.error = Some(e.message().to_string()),
                         Err(_) => v.error = Some(tr!("ai.cancelled").into()),
@@ -416,7 +679,8 @@ impl AiChatView {
         self.persist();
         self.conv_id = new_id();
         self.entries.clear();
-        self.reset_charts();
+        self.scroll.to_bottom();
+        self.reset_blocks();
         self.error = None;
         self.notice = None;
         self.show_history = false;
@@ -430,11 +694,11 @@ impl AiChatView {
             self.conv_id = c.id.clone();
             self.entries = c.entries.clone();
         }
-        self.reset_charts();
+        self.reset_blocks();
         self.error = None;
         self.notice = None;
         self.show_history = false;
-        self.scroll.scroll_to_bottom();
+        self.scroll.to_bottom();
         cx.notify();
     }
 
@@ -444,7 +708,8 @@ impl AiChatView {
             self.stop(cx);
             self.conv_id = new_id();
             self.entries.clear();
-            self.reset_charts();
+            self.scroll.to_bottom();
+            self.reset_blocks();
         }
         cx.notify();
     }
@@ -458,12 +723,61 @@ impl AiChatView {
             cancel.cancel();
         }
         if self.streaming {
-            if matches!(self.entries.last(), Some(Entry::Assistant { text }) if text.is_empty()) {
-                self.entries.pop();
-            }
+            self.drop_empty_answer();
         }
         self.streaming = false;
         self.running = false;
+        cx.notify();
+    }
+
+    /// The answer ended before its first text.
+    fn drop_empty_answer(&mut self) {
+        if matches!(self.entries.last(), Some(Entry::Assistant { text, .. }) if text.is_empty()) {
+            self.entries.pop();
+            self.open_reasoning.remove(&self.entries.len());
+        }
+    }
+
+    /// The current answer has no text yet.
+    fn thinking(&self) -> bool {
+        self.streaming
+            && matches!(self.entries.last(), Some(Entry::Assistant { text, .. }) if text.trim().is_empty())
+    }
+
+    /// Redraw every second while the model thinks: the seconds on screen are
+    /// the only sign of life of a server that streams no reasoning.
+    fn start_clock(&self, cx: &mut Context<Self>) {
+        let id = self.send_id;
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(Duration::from_secs(1)).await;
+                let thinking = this.update(cx, |v, cx| {
+                    let thinking = v.send_id == id && v.thinking();
+                    if thinking {
+                        cx.notify();
+                    }
+                    thinking
+                });
+                if !thinking.unwrap_or(false) {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
+    fn toggle_reasoning(&mut self, mi: usize, cx: &mut Context<Self>) {
+        if self.open_reasoning.remove(&mi).is_none() {
+            let mut fold = StickyScroll::new();
+            // Reasoning that is still growing is followed like an answer;
+            // finished reasoning opens at its start, and the transcript
+            // stays where it is.
+            if !(self.thinking() && mi + 1 == self.entries.len()) {
+                fold.hold();
+                self.scroll.hold();
+            }
+            self.open_reasoning.insert(mi, fold);
+        }
         cx.notify();
     }
 
@@ -487,7 +801,9 @@ impl AiChatView {
         self.show_history = false;
         self.auto_steps = 0;
         self.notice = None;
+        self.ensure_info(window, cx);
         self.entries.push(Entry::User { text });
+        self.scroll.to_bottom();
         self.persist();
         self.start_stream(window, cx);
     }
@@ -501,15 +817,17 @@ impl AiChatView {
                 ai::wire(a.active_conn.as_ref().map(|c| c.db_type), &a.schemas, entries)
             })
             .unwrap_or_else(|_| ai::wire(None, &[], entries));
-        self.entries.push(Entry::Assistant { text: String::new() });
+        self.entries.push(Entry::Assistant { text: String::new(), stats: None, reasoning: None });
 
         self.send_id += 1;
         let id = self.send_id;
         self.streaming = true;
+        self.asked = Instant::now();
+        self.start_clock(cx);
         self.error = None;
-        self.scroll.scroll_to_bottom();
         cx.notify();
 
+        let model = self.cfg.model.clone();
         let mut rx = ai::stream_chat(self.cfg.clone(), wire);
         self.task = Some(cx.spawn_in(window, async move |this, cx| {
             while let Some(ev) = rx.recv().await {
@@ -522,21 +840,33 @@ impl AiChatView {
                             }
                             match ev {
                                 AiEvent::Delta(s) => {
-                                    if let Some(Entry::Assistant { text }) = v.entries.last_mut() {
+                                    if let Some(Entry::Assistant { text, .. }) = v.entries.last_mut() {
                                         text.push_str(&s);
+                                    }
+                                }
+                                AiEvent::Reasoning(s) => {
+                                    let sent = v.asked;
+                                    if let Some(Entry::Assistant { reasoning, .. }) = v.entries.last_mut() {
+                                        Reasoning::push(reasoning, &s, sent);
+                                    }
+                                }
+                                AiEvent::Usage(mut s) => {
+                                    // The model's name may have arrived meanwhile (`ensure_info`).
+                                    if v.cfg.model == model {
+                                        s.model = v.cfg.model_label().to_string();
+                                    }
+                                    if let Some(Entry::Assistant { stats, .. }) = v.entries.last_mut() {
+                                        *stats = Some(s);
                                     }
                                 }
                                 AiEvent::Done => v.finish_answer(window, cx),
                                 AiEvent::Error(e) => {
                                     v.streaming = false;
                                     v.error = Some(e);
-                                    if matches!(v.entries.last(), Some(Entry::Assistant { text }) if text.is_empty()) {
-                                        v.entries.pop();
-                                    }
+                                    v.drop_empty_answer();
                                     v.persist();
                                 }
                             }
-                            v.scroll.scroll_to_bottom();
                             cx.notify();
                             true
                         })
@@ -613,7 +943,6 @@ impl AiChatView {
                             return false;
                         }
                         v.entries.push(Entry::Exec { sql, ok, outcome });
-                        v.scroll.scroll_to_bottom();
                         cx.notify();
                         ok
                     })
@@ -670,7 +999,8 @@ impl AiChatView {
             return;
         };
         self.entries.truncate(last_user + 1);
-        self.reset_charts();
+        self.scroll.to_bottom();
+        self.reset_blocks();
         self.auto_steps = 0;
         self.notice = None;
         self.error = None;
@@ -693,7 +1023,7 @@ impl AiChatView {
         };
         if let Entry::User { text } = self.entries[ix].clone() {
             self.entries.truncate(ix);
-            self.reset_charts();
+            self.reset_blocks();
             self.persist();
             self.input.update(cx, |s, cx| s.set_value(text, window, cx));
             cx.notify();
@@ -706,7 +1036,10 @@ impl AiChatView {
 
     // ---------------- charts and tabs ----------------
 
-    fn reset_charts(&mut self) {
+    /// The transcript was replaced or truncated: forget what is keyed by
+    /// entry index.
+    fn reset_blocks(&mut self) {
+        self.open_reasoning.clear();
         self.charts.clear();
         self.chart_gen += 1;
     }
@@ -715,7 +1048,7 @@ impl AiChatView {
     /// tabs it asked for.
     fn show_blocks(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(mi) = self.entries.len().checked_sub(1) else { return };
-        let Some(Entry::Assistant { text }) = self.entries.last() else { return };
+        let Some(Entry::Assistant { text, .. }) = self.entries.last() else { return };
         let mut missing = Vec::new();
         for (si, block) in ai::blocks(text).into_iter().enumerate() {
             match block {
@@ -815,6 +1148,113 @@ fn target_name(t: &OpenTarget) -> String {
     }
 }
 
+impl AiChatView {
+    /// The context ring; its popover holds the token details.
+    fn render_context(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = theme::palette(cx);
+        let last = ai::last_stats(&self.entries);
+        let limit = self.cfg.info.as_ref().and_then(|i| i.context);
+        let rows = context_rows(last, limit, ai::total_stats(&self.entries).as_ref());
+        let used = last.and_then(|s| s.context());
+        let percent = used.zip(limit).map(|(n, l)| usage_percent(n, l));
+        // Without a known window the plain count says more than an empty ring.
+        let label = percent.map(|n| format!("{n}%")).or(used.map(count));
+        Popover::new("ai-context")
+            .anchor(Anchor::TopRight)
+            .trigger(
+                Button::new("ai-context-btn").ghost().tooltip(tr!("ai.ctx")).child(
+                    h_flex()
+                        .gap_1()
+                        .items_center()
+                        .child(
+                            ProgressCircle::new("ai-context-ring")
+                                .size_4()
+                                .value(percent.unwrap_or(0).min(100) as f32),
+                        )
+                        .children(label.map(|l| {
+                            div().text_size(theme::scaled(theme::TEXT_SM)).text_color(p.muted_fg).child(l)
+                        })),
+                ),
+            )
+            .on_open_change(cx.listener(|this, open: &bool, window, cx| {
+                if *open {
+                    this.ensure_info(window, cx);
+                }
+            }))
+            .content(move |_, _, _| {
+                h_flex().w(px(400.)).flex_wrap().items_start().children(rows.iter().map(|(label, value)| {
+                    v_flex()
+                        .w(gpui::relative(0.5))
+                        .p(theme::scaled(theme::SPACE_SM))
+                        .child(
+                            div()
+                                .text_size(theme::scaled(theme::TEXT_SM))
+                                .text_color(p.muted_fg)
+                                .child(label.clone()),
+                        )
+                        .child(
+                            div()
+                                .text_size(theme::scaled(theme::TEXT_LG))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child(value.clone()),
+                        )
+                }))
+            })
+    }
+
+    /// Under the input: "provider / model" (opens the settings) and the
+    /// reasoning effort.
+    fn render_model_row(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = theme::palette(cx);
+        let provider = self.settings.active();
+        let efforts = provider.filter(|p| !p.model.is_empty()).map(|p| p.efforts()).unwrap_or_default();
+        let model = if self.cfg.model.is_empty() {
+            tr!("ai.choose_model")
+        } else {
+            self.cfg.model_label().to_string().into()
+        };
+        let effort = (!efforts.is_empty()).then(|| {
+            let current = self.cfg.effort.clone();
+            let view = cx.entity().downgrade();
+            Button::new("ai-effort")
+                .ghost()
+                .label(effort_label(&current))
+                .dropdown_caret(true)
+                .tooltip(tr!("ai.effort"))
+                .dropdown_menu_with_anchor(Anchor::BottomRight, move |mut menu, _, _| {
+                    for e in std::iter::once(String::new()).chain(efforts.iter().cloned()) {
+                        let view = view.clone();
+                        menu = menu.item(PopupMenuItem::new(effort_label(&e)).checked(e == current).on_click(
+                            move |_, _, cx| {
+                                let _ = view.update(cx, |this, cx| this.set_effort(e.clone(), cx));
+                            },
+                        ));
+                    }
+                    menu
+                })
+        });
+        h_flex()
+            .items_center()
+            .gap_1()
+            .child(
+                h_flex()
+                    .id("ai-model")
+                    .flex_1()
+                    .min_w_0()
+                    .gap_1()
+                    .px_1()
+                    .cursor_pointer()
+                    .text_size(theme::scaled(theme::TEXT_MD))
+                    .children(provider.map(|prov| {
+                        div().flex_none().text_color(p.muted_fg).child(format!("{} /", prov.name))
+                    }))
+                    .child(div().min_w_0().truncate().child(model))
+                    .on_click(cx.listener(|this, _, window, cx| this.toggle_settings(window, cx))),
+            )
+            .children(effort)
+    }
+}
+
 impl Render for AiChatView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = theme::palette(cx);
@@ -851,21 +1291,9 @@ impl Render for AiChatView {
                     .whitespace_nowrap()
                     .text_size(theme::scaled(theme::TEXT_MD))
                     .font_weight(FontWeight::SEMIBOLD)
-                    .child(if self.cfg.model.is_empty() {
-                        tr!("ai.title").to_string()
-                    } else {
-                        self.cfg.model.clone()
-                    }),
+                    .child(tr!("ai.title")),
             )
-            .when_some(self.settings.active().filter(|_| self.settings.providers.len() > 1), |this, prov| {
-                this.child(
-                    div()
-                        .flex_none()
-                        .text_size(theme::scaled(theme::TEXT_XS))
-                        .text_color(p.muted_fg)
-                        .child(prov.name.clone()),
-                )
-            })
+            .child(self.render_context(cx))
             .child(icon_btn("ai-history", IconName::Inbox, tr!("ai.history")).on_click(cx.listener(
                 |this, _, _, cx| {
                     this.show_history = !this.show_history;
@@ -888,6 +1316,10 @@ impl Render for AiChatView {
         let body = if self.show_history {
             self.render_history(cx)
         } else {
+            self.scroll.sync();
+            for fold in self.open_reasoning.values_mut() {
+                fold.sync();
+            }
             self.render_transcript(connected, busy, cx)
         };
 
@@ -914,6 +1346,7 @@ impl Render for AiChatView {
                 )
             })
             .child(Textarea::new(&self.input))
+            .child(self.render_model_row(cx))
             .child(
                 h_flex()
                     .items_center()
@@ -1000,7 +1433,7 @@ impl AiChatView {
             div()
                 .px_2()
                 .py(theme::scaled(theme::SPACE_SM))
-                .text_size(theme::scaled(theme::TEXT_SM))
+                .text_size(theme::scaled(theme::TEXT_MD))
                 .text_color(color)
                 .child(s)
         };
@@ -1047,7 +1480,7 @@ impl AiChatView {
                             .min_w_0()
                             .overflow_hidden()
                             .whitespace_nowrap()
-                            .text_size(theme::scaled(theme::TEXT_MD))
+                            .text_size(theme::scaled(theme::TEXT_LG))
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(title),
                     ),
@@ -1057,7 +1490,7 @@ impl AiChatView {
                 div()
                     .px_2()
                     .font_family(theme::MONO_FONT)
-                    .text_size(theme::scaled(theme::TEXT_XS))
+                    .text_size(theme::scaled(theme::TEXT_SM))
                     .text_color(p.muted_fg)
                     .child(clip_lines(&sql, 3)),
             )
@@ -1214,7 +1647,7 @@ impl AiChatView {
             .icon(Icon::new(if self.models_loading { IconName::LoaderCircle } else { IconName::Redo2 }))
             .tooltip(tr!("ai.reload_models"))
             .disabled(self.models_loading)
-            .on_click(cx.listener(|this, _, window, cx| this.fetch_models(window, cx)));
+            .on_click(cx.listener(|this, _, window, cx| this.fetch_models(false, window, cx)));
 
         let advanced = self.show_advanced.then(|| {
             v_flex()
@@ -1340,9 +1773,92 @@ impl AiChatView {
             .id("ai-history-list")
             .flex_1()
             .min_h_0()
-            .overflow_y_scroll()
+            .overflow_y_scrollbar()
             .child(list)
             .into_any_element()
+    }
+
+    /// The fold above an answer: "thinking… 12 s" while the model has not
+    /// started the text, "Reasoning · 45 s" after. Opens only when there is
+    /// reasoning to read.
+    fn render_reasoning(
+        &self,
+        mi: usize,
+        reasoning: Option<&Reasoning>,
+        cx: &mut Context<Self>,
+    ) -> Option<gpui::AnyElement> {
+        let p = theme::palette(cx);
+        let label = if self.thinking() && mi + 1 == self.entries.len() {
+            thinking_label(self.asked.elapsed())
+        } else {
+            format!("{} · {}", tr!("ai.reasoning"), seconds(reasoning?.ms))
+        };
+        let Some(r) = reasoning else {
+            return Some(
+                div()
+                    .text_size(theme::scaled(theme::TEXT_CHAT))
+                    .text_color(p.muted_fg)
+                    .child(label)
+                    .into_any_element(),
+            );
+        };
+        let fold = self.open_reasoning.get(&mi);
+        let open = fold.is_some();
+        Some(
+            v_flex()
+                .gap_1()
+                .min_w_0()
+                .child(
+                    h_flex().child(
+                        Button::new(SharedString::from(format!("ai-reasoning-{mi}")))
+                            .ghost()
+                            .icon(Icon::new(if open { IconName::ChevronDown } else { IconName::ChevronRight }))
+                            .label(label)
+                            .text_color(p.muted_fg)
+                            .on_click(cx.listener(move |this, _, _, cx| this.toggle_reasoning(mi, cx))),
+                    ),
+                )
+                .when_some(fold, |this, fold| {
+                    this.child(
+                        div()
+                            .relative()
+                            .w_full()
+                            .min_w_0()
+                            .ml_3()
+                            .border_l_1()
+                            .border_color(p.border)
+                            .child(
+                                div()
+                                    .id(SharedString::from(format!("ai-reasoning-scroll-{mi}")))
+                                    .max_h(px(REASONING_MAX_H))
+                                    .overflow_y_scroll()
+                                    .track_scroll(&fold.handle)
+                                    .pl_3()
+                                    // Room for the scrollbar.
+                                    .pr_3()
+                                    .text_size(theme::scaled(theme::TEXT_CHAT_CODE))
+                                    .child(
+                                        // The text view keeps the theme's color unless told.
+                                        prose(
+                                            format!("ai-reasoning-text-{}-{mi}", self.conv_id).into(),
+                                            r.text.trim().to_string(),
+                                        )
+                                        .text_color(p.muted_fg),
+                                    ),
+                            )
+                            // Overlay scrollbar, pinned (absolute-overlay gotcha).
+                            .child(
+                                div()
+                                    .absolute()
+                                    .top_0()
+                                    .left_0()
+                                    .size_full()
+                                    .child(Scrollbar::vertical(&fold.handle)),
+                            ),
+                    )
+                })
+                .into_any_element(),
+        )
     }
 
     fn render_transcript(&self, connected: bool, busy: bool, cx: &mut Context<Self>) -> gpui::AnyElement {
@@ -1351,16 +1867,17 @@ impl AiChatView {
             div()
                 .p_2()
                 .font_family(theme::MONO_FONT)
-                .text_size(theme::scaled(theme::TEXT_SM))
+                .text_size(theme::scaled(theme::TEXT_CHAT_CODE))
                 .text_color(color)
                 .child(text)
         };
 
-        let mut list = v_flex().gap_3().p_2();
+        // The right padding keeps buttons clear of the scrollbar.
+        let mut list = v_flex().gap_3().p_2().pr_5();
         if self.entries.is_empty() {
             list = list.child(
                 div()
-                    .text_size(theme::scaled(theme::TEXT_SM))
+                    .text_size(theme::scaled(theme::TEXT_CHAT))
                     .text_color(p.muted_fg)
                     .child(if connected {
                         tr!("ai.intro")
@@ -1379,29 +1896,27 @@ impl AiChatView {
                                 .p_2()
                                 .rounded(px(theme::RADIUS_SM))
                                 .bg(p.accent)
-                                .text_size(theme::scaled(theme::TEXT_MD))
+                                .text_size(theme::scaled(theme::TEXT_CHAT))
                                 .child(text.clone()),
                         ),
                     );
                 }
-                Entry::Assistant { text } => {
-                    let mut body = v_flex().gap_1().min_w_0().p_2();
-                    if text.is_empty() && self.streaming && mi == last_ix {
-                        body = body.child(
-                            div()
-                                .text_size(theme::scaled(theme::TEXT_SM))
-                                .text_color(p.muted_fg)
-                                .child(tr!("ai.thinking")),
-                        );
-                    }
+                Entry::Assistant { text, stats, reasoning } => {
+                    let mut body = v_flex()
+                        .gap_1()
+                        .min_w_0()
+                        .p_2()
+                        .children(self.render_reasoning(mi, reasoning.as_ref(), cx));
                     let pending = self.streaming && mi == last_ix;
                     for (si, block) in ai::blocks(text).into_iter().enumerate() {
                         let seg = match block {
                             Block::Text(seg) => {
                                 body = body.child(
                                     div()
-                                        .text_size(theme::scaled(theme::TEXT_MD))
-                                        .child(seg),
+                                        .w_full()
+                                        .min_w_0()
+                                        .text_size(theme::scaled(theme::TEXT_CHAT))
+                                        .child(prose(format!("ai-text-{}-{mi}-{si}", self.conv_id).into(), seg)),
                                 );
                                 continue;
                             }
@@ -1460,6 +1975,14 @@ impl AiChatView {
                                 ),
                         );
                     }
+                    if let Some(s) = stats {
+                        body = body.child(
+                            div()
+                                .text_size(theme::scaled(theme::TEXT_SM))
+                                .text_color(p.muted_fg)
+                                .child(stats_line(s)),
+                        );
+                    }
                     list = list.child(body);
                 }
                 Entry::Exec { sql, ok, outcome } => {
@@ -1476,7 +1999,7 @@ impl AiChatView {
                                     .px_2()
                                     .pt_1()
                                     .items_center()
-                                    .text_size(theme::scaled(theme::TEXT_XS))
+                                    .text_size(theme::scaled(theme::TEXT_SM))
                                     .text_color(color)
                                     .child(
                                         Icon::new(if *ok { IconName::CircleCheck } else { IconName::TriangleAlert })
@@ -1515,12 +2038,213 @@ impl AiChatView {
         }
 
         div()
-            .id("ai-transcript")
+            .relative()
             .flex_1()
             .min_h_0()
-            .overflow_y_scroll()
-            .track_scroll(&self.scroll)
-            .child(list)
+            .child(
+                div()
+                    .id("ai-transcript")
+                    .size_full()
+                    .overflow_y_scroll()
+                    .track_scroll(&self.scroll.handle)
+                    .child(list),
+            )
+            .when(self.scroll.is_away(), |this| {
+                this.child(
+                    h_flex()
+                        .absolute()
+                        .left_0()
+                        .bottom(theme::scaled(theme::SPACE_MD))
+                        .w_full()
+                        .justify_center()
+                        .child(
+                            // Opaque: it floats over the text.
+                            div().occlude().rounded(px(theme::RADIUS_SM)).border_1().border_color(p.border).bg(p.card).child(
+                                Button::new("ai-to-latest")
+                                    .ghost()
+                                    .icon(Icon::new(IconName::ArrowDown))
+                                    .label(tr!("ai.to_latest"))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.scroll.to_bottom();
+                                        cx.notify();
+                                    })),
+                            ),
+                        ),
+                )
+            })
+            // Overlay scrollbar, pinned (absolute-overlay gotcha).
+            .child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .size_full()
+                    .child(Scrollbar::vertical(&self.scroll.handle).mode(ScrollbarMode::Always)),
+            )
             .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::{Modifiers, ScrollDelta, ScrollEvent, TestAppContext, VisualTestContext};
+    use gpui_component::Root;
+
+    struct Probe(&'static str);
+
+    impl Render for Probe {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().size_full().child(prose("prose".into(), self.0.into()))
+        }
+    }
+
+    /// Draws `text` at the window's origin and clicks its first characters.
+    fn click_start(text: &'static str, cx: &mut TestAppContext) -> Option<String> {
+        cx.update(gpui_component::init);
+        let window = cx.add_window(|window, cx| {
+            let view = cx.new(|_| Probe(text));
+            Root::new(view, window, cx)
+        });
+        let mut cx = VisualTestContext::from_window(window.into(), cx);
+        cx.run_until_parked();
+        cx.simulate_click(point(px(10.), px(10.)), Modifiers::default());
+        cx.run_until_parked();
+        cx.opened_url()
+    }
+
+    #[gpui::test]
+    fn prose_renders_markdown_links(cx: &mut TestAppContext) {
+        let text = "[documentation](https://example.com)\n\n## Title\n\n- **bold** `code`\n\n\
+                    | a | b |\n|---|---|\n| 1 | 2 |\n\n![x](https://example.com/x.png)";
+        assert_eq!(click_start(text, cx).as_deref(), Some("https://example.com"));
+    }
+
+    #[gpui::test]
+    fn prose_does_not_open_local_links(cx: &mut TestAppContext) {
+        assert_eq!(click_start("[documentation](file:///C:/x.exe)", cx), None);
+    }
+
+    /// Content of a settable height in a 100 px viewport.
+    struct Growing {
+        scroll: StickyScroll,
+        height: f32,
+    }
+
+    impl Render for Growing {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            self.scroll.sync();
+            div()
+                .id("growing")
+                .w(px(100.))
+                .h(px(100.))
+                .overflow_y_scroll()
+                .track_scroll(&self.scroll.handle)
+                .child(div().h(px(self.height)).w_full())
+        }
+    }
+
+    #[gpui::test]
+    fn the_end_is_followed_until_the_user_scrolls_up(cx: &mut TestAppContext) {
+        let (view, cx) = cx.add_window_view(|_, _| Growing { scroll: StickyScroll::new(), height: 50. });
+        let grow = |h: f32, cx: &mut VisualTestContext| {
+            view.update(cx, |v, cx| {
+                v.height = h;
+                cx.notify();
+            });
+            cx.run_until_parked();
+        };
+        let wheel = |dy: f32, cx: &mut VisualTestContext| {
+            cx.simulate_event(ScrollEvent {
+                position: point(px(50.), px(50.)),
+                delta: ScrollDelta::Pixels(point(px(0.), px(dy))),
+                ..Default::default()
+            });
+            cx.run_until_parked();
+        };
+        let offset = |cx: &mut VisualTestContext| view.read_with(cx, |v, _| v.scroll.handle.offset().y);
+        let away = |cx: &mut VisualTestContext| view.read_with(cx, |v, _| v.scroll.is_away());
+
+        grow(500., cx);
+        assert_eq!(offset(cx), px(-400.), "follows from the start");
+        grow(900., cx);
+        assert_eq!(offset(cx), px(-800.), "a jump larger than the zone too");
+
+        wheel(5., cx);
+        grow(1000., cx);
+        assert_eq!(offset(cx), px(-795.), "even a small step up lets go");
+        assert!(away(cx));
+
+        wheel(-90., cx);
+        grow(1100., cx);
+        assert_eq!(offset(cx), px(-1000.), "back down to the last line: follows again");
+        assert!(!away(cx));
+
+        wheel(600., cx);
+        assert!(away(cx));
+        view.update(cx, |v, cx| {
+            v.scroll.to_bottom();
+            v.height = 1300.;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert_eq!(offset(cx), px(-1200.), "sending returns to the end");
+
+        view.update(cx, |v, cx| {
+            v.scroll.hold();
+            v.height = 1600.;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        grow(1700., cx);
+        assert_eq!(offset(cx), px(-1200.), "unfolding keeps the place");
+        assert!(away(cx));
+    }
+
+    #[test]
+    fn stats_read_like_the_language() {
+        assert_eq!(separators("ru"), ("\u{a0}", ","));
+        assert_eq!(separators("en"), (",", "."));
+        let s = AnswerStats { prompt: None, completion: 7, estimated: true, ..Default::default() };
+        assert_eq!(token_flow(&s), "≈7");
+        let s = AnswerStats { prompt: Some(12), completion: 7, ..Default::default() };
+        assert_eq!(token_flow(&s), "12 → 7");
+    }
+
+    #[test]
+    fn context_parts_add_up_to_the_total() {
+        let s = AnswerStats {
+            prompt: Some(6659),
+            cache_read: 2932,
+            completion: 54,
+            reasoning: 39,
+            ..Default::default()
+        };
+        let values = |last: Option<&AnswerStats>, limit| {
+            context_rows(last, limit, None).into_iter().map(|(_, v)| v.replace([',', '.', '\u{a0}'], "")).collect::<Vec<_>>()
+        };
+        assert_eq!(
+            values(Some(&s), Some(1_048_576))[..7],
+            ["1048576", "6713", "1%", "3727", "15", "39", "2932 / 0"]
+        );
+        // No `usage`: only the estimate of the answer is known.
+        let s = AnswerStats { completion: 7, estimated: true, ..Default::default() };
+        assert_eq!(values(Some(&s), None)[..7], ["—", "—", "—", "—", "≈7", "≈0", "—"]);
+        assert!(values(None, None).iter().all(|v| v == "—"));
+    }
+
+    #[test]
+    fn efforts_read_as_words() {
+        assert_eq!(effort_label("xhigh").as_ref(), "Xhigh");
+        assert_eq!(usage_percent(0, 100), 0);
+        assert_eq!(usage_percent(1, 1_000_000), 1);
+    }
+
+    #[test]
+    fn only_web_and_mail_links_are_safe() {
+        assert!(is_safe_link("HTTPS://example.com") && is_safe_link("mailto:a@b.c"));
+        for bad in ["file:///C:/x.exe", "\\\\host\\share", "ms-settings:", "x.exe", ""] {
+            assert!(!is_safe_link(bad), "{bad}");
+        }
     }
 }
