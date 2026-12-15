@@ -15,14 +15,14 @@ mysql = ["dep:sqlx", "sqlx/mysql"]
 sqlite = ["dep:sqlx", "sqlx/sqlite"]
 
 [dependencies]
-# GPUI Kit 0.9 runs on the gpui-pre snapshot it pins exactly; the
-# package is renamed so the code keeps importing `gpui::`.
-gpui = { package = "gpui-pre", version = "=0.3.12" }
-gpui-component = { version = "0.9.1", features = ["tree-sitter-languages"] }
-gpui-kit-assets = "0.9.1"
-# gpui-pre keeps the platforms in their own crate (`gpui_platform::application()`);
+# GPUI Kit 1.0 runs on official standalone GPUI, pinned exactly (its
+# `gpui-pre` feature name is kept but now means this backend).
+gpui = "=0.3.0"
+gpui-component = { version = "1.0.0", features = ["tree-sitter-languages"] }
+gpui-kit-assets = "1.0.0"
+# GPUI keeps the platforms in their own crate (`gpui_platform::application()`);
 # features as gpui-kit enables them.
-gpui_platform = { package = "gpui-pre-platform", version = "=0.3.12", features = ["font-kit", "x11", "wayland", "runtime_shaders"] }
+gpui_platform = { version = "=0.3.0", features = ["font-kit", "x11", "wayland", "runtime_shaders"] }
 anyhow = "1"
 tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "net", "io-util", "macros"] }
 async-trait = "0.1"
@@ -72,7 +72,7 @@ russh = { version = "0.65", default-features = false, features = ["ring", "rsa"]
 windows-sys = { version = "0.61", features = ["Win32_NetworkManagement_Dns", "Win32_Foundation", "Win32_System_Threading"] }
 
 [dev-dependencies]
-gpui = { package = "gpui-pre", version = "=0.3.12", features = ["test-support"] }
+gpui = { version = "=0.3.0", features = ["test-support"] }
 
 # Dependencies (gpui, taffy, wgpu, sqlx…) are optimized even in dev builds:
 # unoptimized, every full repaint — gpui repaints the whole window on each

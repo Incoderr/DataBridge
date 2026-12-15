@@ -7,7 +7,7 @@ before editing it; this file holds only what you must not get wrong.
 ## Project
 
 Desktop database explorer in Rust (edition 2024) on **GPUI** + **GPUI Kit**
-(`gpui-component` 0.9). Package `databridge-gpui`, binary `databridge`.
+(`gpui-component` 1.0) on official standalone GPUI 0.3. Package `databridge-gpui`, binary `databridge`.
 Windows is the primary target (installer + self-update); macOS/Linux compile.
 
 ```
@@ -183,9 +183,14 @@ so grids, tree and diagrams refresh.
   file. The one-color mark for the UI is `icons/databridge.svg`.
 - **Fonts:** `include_bytes!` paths are relative to the source file; family
   names must match the TTF metadata (`SANS_FONT`, `MONO_FONT`).
-- **Version pins:** `gpui` (= `gpui-pre`), `gpui_platform`,
-  `gpui-component`, `gpui-kit-assets` move together; `rust-i18n` must match
-  the kit's major. Upgrades are separate, deliberate changes.
+- **Version pins:** `gpui` and `gpui_platform` (official GPUI, pinned `=`
+  to what the kit pins), `gpui-component`, `gpui-kit-assets` move together;
+  `rust-i18n` and `lsp-types` must match the kit's. Upgrades are separate,
+  deliberate changes; since 1.0 the kit moves GPUI only in minor releases
+  (their notes have a "GPUI upgrade" section). GPUI follows recent stable
+  Rust: a build error in `gpui-macros` usually means `rustup update stable`.
+- **Colors:** `Colorize::mix(other, f)` weights `other` by `f` (inverted
+  before GPUI Kit 1.0).
 - **Secrets:** passwords, full URLs, SSH and AI keys live only in the OS
   keyring (service "DataBridge"). Never write them to JSON on disk; URLs on
   screen go through `model::mask_url_secrets`.
@@ -201,7 +206,7 @@ No new crates without a reason stated in the PR. Already sanctioned:
 `reqwest` (rustls-no-provider), `rustls` + `ring` (no aws-lc-rs), `bson`
 and the RustCrypto / rustls crates the Mongo client uses, `russh`
 (ring + rsa), `rust-i18n` 4, `windows-sys` features already enabled,
-`gpui-pre` `test-support` (dev only), `sys-locale` (OS language; already
+`gpui` `test-support` (dev only), `sys-locale` (OS language; already
 pulled in by cosmic-text). Prefer a small own client over a
 crate that drags in a large tree (as done for MongoDB and ClickHouse).
 

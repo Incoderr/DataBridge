@@ -113,7 +113,9 @@ fn main() {
                 },
                 size: size(px(1280.), px(820.)),
             };
-            cx.open_window(
+            // `open_window` is async since GPUI Kit 0.13; still fail fast
+            // (no window means nothing to show) once its task resolves.
+            let window = cx.open_window(
                 WindowOptions {
                     window_bounds: Some(WindowBounds::Windowed(bounds)),
                     window_min_size: Some(size(px(760.), px(520.))),
@@ -127,7 +129,10 @@ fn main() {
                     let view = cx.new(|cx| app::DataBridge::new(window, cx));
                     cx.new(|cx| Root::new(view, window, cx))
                 },
-            )
-            .expect("failed to open window");
+            );
+            cx.spawn(async move |_| {
+                window.await.expect("failed to open window");
+            })
+            .detach();
         });
 }
