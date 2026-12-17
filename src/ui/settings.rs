@@ -172,7 +172,13 @@ pub fn current(cx: &App) -> UiScale {
 /// Base design font size before scaling (`theme.font_size = base * factor`).
 /// All rem-based utilities (gap_1, size_4, text_sm…) scale with it because
 /// `Root` feeds `theme.font_size` into `window.set_rem_size`.
-pub const BASE_FONT_SIZE: f32 = 14.0;
+///
+/// 16, the web's rem: gpui-component sizes its widgets in rems for that
+/// base (menu text `text_sm` = 14 px, items 26 px, Medium buttons 32 px).
+/// At 14 they shrank to 12.25 / 22.75 / 28 px and read as cramped. Our own
+/// chrome is unaffected — `theme::scaled` converts design px through this
+/// constant — and the root view sets body text to `TEXT_MD` itself.
+pub const BASE_FONT_SIZE: f32 = 16.0;
 
 pub fn font_size(cx: &App) -> Pixels {
     px(BASE_FONT_SIZE * current(cx).factor())

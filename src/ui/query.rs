@@ -31,7 +31,7 @@ use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::input::{Editor, EditorState, Enter, Escape, MoveRight, TabSize};
 use gpui_component::resizable::{ResizableState, resizable_panel, v_resizable};
 use gpui_component::table::{Column, DataTable, TableDelegate, TableState};
-use gpui_component::{Disableable, Icon, IconName, Selectable as _, Sizable, Size, h_flex, v_flex};
+use gpui_component::{Disableable, Icon, Selectable as _, Sizable, Size, h_flex, v_flex};
 
 use crate::core::chart::ChartRequest;
 use crate::core::model::{group_digits, DbConnection, QueryPage, Row};
@@ -43,6 +43,7 @@ use crate::ui::keymap::{
     DeleteLine, DuplicateLine, MoveLineDown, MoveLineUp, NewLineAbove, NewLineBelow, RunQuery,
     SQL_EDITOR, ToggleComment,
 };
+use crate::ui::badge::{self, Status};
 use crate::ui::{settings, theme};
 
 /// One indentation level in the SQL editor.
@@ -532,22 +533,28 @@ impl Render for QueryView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = theme::palette(cx);
 
-        let status: String = match (&self.last, self.running) {
-            (_, true) if self.cancelling => tr!("query.cancelling").into(),
-            (_, true) => tr!("query.running_status").into(),
-            _ if self.cancelled => tr!("query.cancelled").into(),
-            (Some(RunSummary { affected, elapsed_ms, .. }), _) if *affected > 0 => tr!("query.affected", n = affected, ms = elapsed_ms).to_string(),
-            (Some(RunSummary { has_columns: false, elapsed_ms, .. }), _) => {
-                tr!("query.executed", ms = elapsed_ms).to_string()
+        let (state, status): (Status, String) = match (&self.last, self.running) {
+            (_, true) if self.cancelling => (Status::Pending, tr!("query.cancelling").into()),
+            (_, true) => (Status::Running, tr!("query.running_status").into()),
+            _ if self.error.is_some() => (Status::Failed, tr!("query.error_status").into()),
+            _ if self.cancelled => (Status::Idle, tr!("query.cancelled").into()),
+            (Some(RunSummary { affected, elapsed_ms, .. }), _) if *affected > 0 => {
+                (Status::Success, tr!("query.affected", n = affected, ms = elapsed_ms).to_string())
             }
-            (Some(RunSummary { rows, truncated, elapsed_ms, .. }), _) => tr!(
-                "query.rows",
-                n = group_digits(*rows as u64),
-                more = if *truncated { tr!("query.truncated").to_string() } else { String::new() },
-                ms = elapsed_ms
-            )
-            .to_string(),
-            (None, _) => tr!("query.idle").into(),
+            (Some(RunSummary { has_columns: false, elapsed_ms, .. }), _) => {
+                (Status::Success, tr!("query.executed", ms = elapsed_ms).to_string())
+            }
+            (Some(RunSummary { rows, truncated, elapsed_ms, .. }), _) => (
+                Status::Success,
+                tr!(
+                    "query.rows",
+                    n = group_digits(*rows as u64),
+                    more = if *truncated { tr!("query.truncated").to_string() } else { String::new() },
+                    ms = elapsed_ms
+                )
+                .to_string(),
+            ),
+            (None, _) => (Status::Idle, tr!("query.idle").into()),
         };
 
         let toolbar = h_flex()
@@ -577,20 +584,8 @@ impl Render for QueryView {
                         this.run(window, cx);
                     }))
             })
-            .child(
-                div()
-                    .text_size(theme::scaled(theme::TEXT_SM))
-                    .text_color(if self.error.is_some() {
-                        p.conn_err
-                    } else {
-                        p.muted_fg
-                    })
-                    .child(if let Some(e) = &self.error {
-                        e.clone()
-                    } else {
-                        status.clone()
-                    }),
-            )
+            // The error itself is in the results pane below.
+            .child(badge::badge(state, status, cx))
             .child(div().flex_1())
             .child(
                 div()
@@ -658,21 +653,7 @@ impl Render for QueryView {
         // (nothing run yet, DDL/DML: the toolbar status says it) the
         // editor keeps the whole tab.
         let results: Option<Div> = if let Some(e) = self.error.clone() {
-            Some(div().size_full().p_2().child(
-                h_flex()
-                    .items_center()
-                    .gap_2()
-                    .px_2()
-                    .py(theme::scaled(theme::SPACE_MD))
-                    .rounded(px(theme::RADIUS_XS))
-                    .border_1()
-                    .border_color(p.conn_err.opacity(0.4))
-                    .bg(p.conn_err.opacity(0.1))
-                    .text_color(p.conn_err)
-                    .text_size(theme::scaled(theme::TEXT_MD))
-                    .child(Icon::new(IconName::TriangleAlert).size(theme::scaled(theme::ICON_LG)))
-                    .child(e),
-            ))
+            Some(div().size_full().p_2().child(badge::notice(Status::Failed, e, cx)))
         } else {
             self.table.clone().map(|state| {
                 let body = if self.show_chart {

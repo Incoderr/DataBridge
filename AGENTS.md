@@ -123,12 +123,15 @@ gpui-component does not ship.
 every language, a handler in its key context
 (`command_table_is_consistent`).
 
-**New palette color:** `palette_tokens!` entry in `ui/theme.rs`, a place in
-`colors::GROUPS`, `color.<token>` labels in every language.
+**New palette color:** `palette_tokens!` entry in `ui/theme.rs` with a value
+in every palette (dark, light), a place in `colors::GROUPS`,
+`color.<token>` labels in every language.
 
 **New icon:** every `"icons/….svg"` the UI names must load
 (`every_icon_path_in_the_ui_loads`). Glyphs outside the kit's set go into
-`assets/icons` + `EXTRA_ICONS`.
+`assets/icons` + `EXTRA_ICONS`. Our own family in `assets/icons/v2`
+(drawn by its `icongen.py`) replaces kit/Lucide glyphs by path through
+`V2_ICONS`; a new glyph the UI shows should get a v2 drawing too.
 
 **Pub/Sub** (`DbSession::subscribe` / `publish`, Redis only): the stream is
 a tokio `mpsc` the UI awaits; every `DbSession` wrapper (`ssh.rs`) must
@@ -144,10 +147,17 @@ so grids, tree and diagrams refresh.
 - Prefer `gpui-component` widgets over raw gpui elements.
 - Colors only from `theme::palette(cx)`. Exceptions: `DbType::brand_color()`
   and grid type colors (`kind_color`). Semantic tokens exist for states
-  (`conn_ok` = success, `conn_err` = error, `warning`), modal backdrops
+  (`conn_ok` = success, `conn_err` = error, `warning`, `info` = running,
+  `pending` = waiting for the user, `sent`), modal backdrops
   (`overlay`) and loading placeholders (`skeleton`, also the kit's
   `Skeleton`) — use them instead of ad-hoc `black().opacity(..)` or
   `muted_fg.opacity(..)`.
+- States are shown with `ui::badge`: `badge(Status, label)` for a tinted
+  pill (query status, AI steps, Pub/Sub), `notice(Status, message)` for
+  error / success banners — not ad-hoc tinted divs.
+- The rem is 16 px (`settings::BASE_FONT_SIZE`, the web's), so the kit's
+  widgets get their intended sizes; our own text goes through
+  `theme::scaled` and is unaffected by it.
 - Sizes from `ui/tokens.rs` (re-exported by `theme`): spacing
   `theme::scaled(SPACE_*)`, radii `px(RADIUS_*)`, text
   `theme::scaled(TEXT_*)`, never raw `text_size(px(..))`. Controls stay
@@ -159,6 +169,9 @@ so grids, tree and diagrams refresh.
   zooms itself (`px(TOKEN * z)`, its own `TEXT_*` constants).
   `ui_uses_tokens` (`ui/tokens.rs`) greps for these.
 - Theme edits go through `Theme::update`, never `Theme::global_mut`.
+- Themes: Light and Dark. Dark is "Graphite", the v2 design concept's
+  neutral palette (`theme::dark_palette`); the result grid's pager floats
+  over the grid and slides down out of the way.
 
 ## Gotchas
 

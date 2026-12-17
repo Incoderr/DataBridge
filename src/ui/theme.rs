@@ -1,5 +1,7 @@
-//! DataBridge theme: dark and light palettes ported 1:1
-//! from the web version's `style.css` (OKLCH tokens converted to sRGB).
+//! DataBridge theme. Light is ported 1:1 from the web version's
+//! `style.css` (OKLCH tokens converted to sRGB); dark is "Graphite", the
+//! neutral palette of the v2 design concept (soft graphite islands, one
+//! blue accent, colour only where it means something).
 
 use gpui::{px, rems, rgb, App, Hsla, Rems, Window};
 use gpui_component::{ActiveTheme, Theme, ThemeColor, ThemeMode};
@@ -65,6 +67,12 @@ pub struct Palette {
     pub conn_err: Hsla,
     /// Caution: warnings, pending states (the kit's `warning` too).
     pub warning: Hsla,
+    /// Status badges (`ui::badge`): work in flight (blue), waiting for
+    /// the user (orange) and handed off (violet). Success / error / caution
+    /// are `conn_ok` / `conn_err` / `warning`.
+    pub info: Hsla,
+    pub pending: Hsla,
+    pub sent: Hsla,
     /// Backdrop behind modal dialogs (translucent).
     pub overlay: Hsla,
     /// Loading placeholders (`Skeleton`); translucent so it reads on any
@@ -142,6 +150,9 @@ palette_tokens!(
     conn_ok,
     conn_err,
     warning,
+    info,
+    pending,
+    sent,
     overlay,
     skeleton,
     keyword,
@@ -165,65 +176,72 @@ pub fn scaled(design_px: f32) -> Rems {
     rems(design_px / crate::ui::settings::BASE_FONT_SIZE)
 }
 
+/// The dark palette: the v2 concept's (`DataBridge-UI/generator/build2.py`): window
+/// `#0D0D0E` → islands `#151516` → controls `#1C1C1E` → active `#242427`,
+/// few hairlines, a soft selection instead of a solid blue bar, no zebra.
 pub fn dark_palette() -> Palette {
-    let background = p(0x0E0F12);
-    let foreground = p(0xE7E9EC);
-    let card = p(0x181A1F);
-    let primary = p(0x3E8BFF);
-    let muted_fg = p(0x8B909A);
-    let toolbar = p(0x14161A);
-    let toolbar_border = p(0x25282E);
+    let background = p(0x0D0D0E);
+    let foreground = p(0xEDEDEF);
+    let surface = p(0x151516);
+    let raised = p(0x1C1C1E);
+    let control = p(0x242427);
+    let line = p(0x222224);
+    let primary = p(0x4C8DFF);
+    let muted_fg = p(0x8E8E93);
     Palette {
         background,
         foreground,
-        card,
+        card: surface,
         primary,
         primary_fg: p(0xFFFFFF),
-        primary_hover: p(0x5C9DFF),
-        secondary: p(0x1F2126),
+        primary_hover: p(0x6AA0FF),
+        secondary: raised,
         muted_fg,
-        accent: p(0x262930),
-        accent_fg: p(0xE7E9EC),
-        destructive: p(0xE5484D),
-        destructive_hover: p(0xFF5C55),
-        border: p(0x25282E),
-        input: p(0x121317),
-        chart_1: p(0x3E8BFF),
-        chart_2: p(0x3FB950),
-        chart_3: p(0xE8873C),
-        chart_4: p(0xA371F7),
-        chart_5: p(0xE5484D),
-        toolbar,
-        toolbar_border,
-        active_tab: p(0x1F2126),
-        inactive_tab: toolbar,
-        tree_bg: toolbar,
-        tree_hover: p(0x1D2025),
+        accent: control,
+        accent_fg: foreground,
+        destructive: p(0xFF5C5C),
+        destructive_hover: p(0xFF7373),
+        border: line,
+        input: raised,
+        chart_1: primary,
+        chart_2: p(0x3DD68C),
+        chart_3: p(0xFF9F43),
+        chart_4: p(0xB98CFF),
+        chart_5: p(0xFF5C5C),
+        toolbar: surface,
+        toolbar_border: line,
+        active_tab: control,
+        inactive_tab: surface,
+        tree_bg: surface,
+        tree_hover: raised,
         tree_fg: foreground,
-        selection: p(0x2B6CE6),
-        selection_fg: p(0xFFFFFF),
-        selection_soft: p(0x1A2A44),
-        selection_soft_fg: p(0x5C9DFF),
-        guide: p(0x25282E),
-        table_header: toolbar,
-        table_border: p(0x1E2126),
-        table_row_alt: p(0x101115),
+        selection: p(0x1B2638),
+        selection_fg: p(0xCFE0FF),
+        selection_soft: p(0x1B2638),
+        selection_soft_fg: p(0x7FAEFF),
+        guide: line,
+        table_header: raised,
+        table_border: p(0x1F1F22),
+        table_row_alt: background,
         table_selected: primary,
-        statusbar: p(0x14161A),
+        statusbar: surface,
         statusbar_fg: muted_fg,
-        conn_ok: p(0x3FB950),
-        conn_err: p(0xFF6369),
-        warning: p(0xE3B341),
-        overlay: p(0x000000).opacity(0.5),
-        skeleton: muted_fg.opacity(0.22),
-        keyword: p(0x3FB950),
-        string: p(0xE8873C),
-        number: p(0xE3B341),
-        comment: p(0x8B909A),
-        date: p(0x58A6FF),
-        json: p(0xA371F7),
-        uuid: p(0x39C5CF),
-        sidebar: p(0x14161A),
+        conn_ok: p(0x3DD68C),
+        conn_err: p(0xFF5C5C),
+        warning: p(0xF5B84A),
+        info: p(0x7FAEFF),
+        pending: p(0xFF9F43),
+        sent: p(0xB98CFF),
+        overlay: p(0x000000).opacity(0.65),
+        skeleton: muted_fg.opacity(0.18),
+        keyword: p(0x3DD68C),
+        string: p(0xE6A86A),
+        number: p(0xF5B84A),
+        comment: p(0x6B6B70),
+        date: p(0xA0A0A6),
+        json: p(0xB98CFF),
+        uuid: p(0x3FC7E0),
+        sidebar: background,
         scale: 1.0,
     }
 }
@@ -275,6 +293,9 @@ pub fn light_palette() -> Palette {
         conn_ok: p(0x1A7F37),
         conn_err: p(0xD1242F),
         warning: p(0x9A6700),
+        info: p(0x0A62D0),
+        pending: p(0xBC4C00),
+        sent: p(0x8250DF),
         overlay: p(0x000000).opacity(0.3),
         skeleton: p(0x5C636E).opacity(0.16),
         keyword: p(0x1A7F37),
@@ -437,6 +458,7 @@ pub fn apply(mode: ThemeMode, window: Option<&mut Window>, cx: &mut App) {
         *ThemeColor::light()
     };
     let font_size = crate::ui::settings::font_size(cx);
+    let factor = crate::ui::settings::current(cx).factor();
     // `Theme::update`, not `global_mut`: since GPUI Kit 0.9 components read
     // `theme.tokens` (e.g. `tokens.primary`), which `update` reconciles with
     // the edited `colors`; a raw write leaves them on the stock palette.
@@ -445,9 +467,13 @@ pub fn apply(mode: ThemeMode, window: Option<&mut Window>, cx: &mut App) {
         theme.font_family = SANS_FONT.into();
         theme.font_size = font_size;
         theme.mono_font_family = MONO_FONT.into();
-        theme.mono_font_size = font_size;
-        theme.radius = px(RADIUS_SM);
-        theme.radius_lg = px(RADIUS_LG);
+        // Data (grid cells, inline code) stays at body size, not the 16 px
+        // rem the kit's widgets are drawn in.
+        theme.mono_font_size = px(TEXT_MD * factor);
+        // The dark (Graphite) look rounds the kit's controls a step more.
+        let g = mode.is_dark();
+        theme.radius = px(if g { RADIUS_MD } else { RADIUS_SM });
+        theme.radius_lg = px(if g { 14. } else { RADIUS_LG });
         theme.shadow = true;
     });
     if let Some(window) = window {

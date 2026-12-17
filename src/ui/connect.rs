@@ -18,6 +18,7 @@ use gpui_component::{Disableable, Icon, IconName, Sizable, Size, h_flex, v_flex}
 use crate::core::model::{self, ConnectionStatus, DbConnection, DbType, SshAuth, SshConfig};
 use crate::core::registry;
 use crate::ui::app::{DataBridge, Draft, Phase};
+use crate::ui::badge::{self, Status};
 use crate::ui::theme;
 
 impl DataBridge {
@@ -440,7 +441,7 @@ impl DataBridge {
                                                             .text_color(p.destructive),
                                                     )
                                                     .child(
-                                                        Icon::new(IconName::Delete)
+                                                        Icon::empty().path("icons/trash.svg")
                                                             .size_4(),
                                                     )
                                                     .on_click(cx.listener(
@@ -609,33 +610,8 @@ impl DataBridge {
             })
             .when(!is_embedded, |this| this.child(ssh_section(d, cx)))
             .when_some(notice, |this, (e, success)| {
-                let (border, bg, fg) = if success {
-                    (p.conn_ok, p.conn_ok, p.conn_ok)
-                } else {
-                    (p.conn_err, p.conn_err, p.conn_err)
-                };
-                this.child(
-                    h_flex()
-                        .gap_2()
-                        .items_center()
-                        .px(theme::scaled(theme::SPACE_LG))
-                        .py(theme::scaled(theme::SPACE_MD))
-                        .rounded(px(theme::RADIUS_XS))
-                        .border_1()
-                        .border_color(border.opacity(0.4))
-                        .bg(bg.opacity(0.1))
-                        .text_color(fg)
-                        .text_size(theme::scaled(theme::TEXT_MD))
-                        .child(
-                            if success {
-                                Icon::new(IconName::CircleCheck)
-                            } else {
-                                Icon::new(IconName::TriangleAlert)
-                            }
-                            .size(theme::scaled(theme::ICON_LG)),
-                        )
-                        .child(e),
-                )
+                let state = if success { Status::Success } else { Status::Failed };
+                this.child(badge::notice(state, e, cx))
             });
         v_flex().flex_1().min_h_0().child(form)
     }

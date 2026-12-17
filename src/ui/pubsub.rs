@@ -22,7 +22,9 @@ use gpui::{
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::input::{Input, InputEvent, InputState};
-use gpui_component::{Disableable, Icon, IconName, h_flex, v_flex};
+use gpui_component::{Disableable, Icon, h_flex, v_flex};
+
+use crate::ui::badge::{self, Status};
 
 use crate::core::model::Value;
 use crate::core::session::{CancelToken, PubSubMessage, SessionHandle};
@@ -256,14 +258,14 @@ fn payload_text(v: &Value) -> String {
 impl Render for PubSubView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = theme::palette(cx);
-        let status: SharedString = if let Some(e) = &self.error {
-            e.clone().into()
+        let (state, status): (Status, SharedString) = if let Some(e) = &self.error {
+            (Status::Failed, e.clone().into())
         } else if self.starting {
-            tr!("pubsub.connecting")
+            (Status::Running, tr!("pubsub.connecting"))
         } else if let Some(ch) = &self.listening {
-            tr!("pubsub.listening", channels = ch.join(", "), n = self.messages.len())
+            (Status::Success, tr!("pubsub.listening", channels = ch.join(", "), n = self.messages.len()))
         } else {
-            tr!("pubsub.idle")
+            (Status::Idle, tr!("pubsub.idle"))
         };
         let strip = || {
             h_flex()
@@ -294,7 +296,7 @@ impl Render for PubSubView {
             .child(
                 Button::new("pubsub-clear")
                     .ghost()
-                    .icon(IconName::Delete)
+                    .icon(Icon::empty().path("icons/trash.svg"))
                     .tooltip(tr!("pubsub.clear"))
                     .disabled(self.messages.is_empty())
                     .on_click(cx.listener(|this, _, _, cx| this.clear(cx))),
@@ -303,10 +305,8 @@ impl Render for PubSubView {
                 div()
                     .flex_1()
                     .min_w_0()
-                    .truncate()
-                    .text_size(theme::scaled(theme::TEXT_SM))
-                    .text_color(if self.error.is_some() { p.conn_err } else { p.muted_fg })
-                    .child(status),
+                    .overflow_hidden()
+                    .child(badge::badge(state, status, cx).max_w_full()),
             );
 
         let row_h = theme::scaled(theme::ROW_DENSE_H);
@@ -393,19 +393,11 @@ impl Render for PubSubView {
             .child(div().flex_1().min_w_0().child(Input::new(&self.message)))
             .child(
                 Button::new("pubsub-publish")
-                    .icon(IconName::ArrowUp)
+                    .icon(Icon::empty().path("icons/send.svg"))
                     .label(tr!("pubsub.publish"))
                     .on_click(cx.listener(|this, _, _, cx| this.publish(cx))),
             )
-            .when_some(self.published.clone(), |s, text| {
-                s.child(
-                    div()
-                        .flex_none()
-                        .text_size(theme::scaled(theme::TEXT_SM))
-                        .text_color(p.muted_fg)
-                        .child(text),
-                )
-            });
+            .when_some(self.published.clone(), |s, text| s.child(badge::badge(Status::Sent, text, cx)));
 
         v_flex().size_full().bg(p.background).child(top).child(list).child(bottom)
     }

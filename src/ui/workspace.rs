@@ -1,8 +1,10 @@
 use std::cell::Cell;
 use std::rc::Rc;
 use std::sync::Arc;
+use std::time::Duration;
 
 use gpui::prelude::*;
+use gpui::{Animation, AnimationExt as _, ease_out_quint};
 use gpui::{
     canvas, AnyElement, App, ClickEvent, ClipboardItem, Context, DispatchPhase, Div, Entity,
     FontWeight, Hsla, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
@@ -17,7 +19,7 @@ use gpui_component::scroll::ScrollableElement as _;
 use gpui_component::{Disableable, Icon, IconName, Sizable, Size, h_flex, v_flex};
 
 use crate::core::model::{
-    csv_line, group_digits, parse_cell, status_line, total_label, CellChange, ColumnKind,
+    csv_line, group_digits, parse_cell, total_label, CellChange, ColumnKind,
     ColumnMeta, ConnectionStatus, DbConnection, DocNode, Row, RowQuery, TableMeta, TableRef, Value,
 };
 use crate::core::session::SessionHandle;
@@ -395,7 +397,7 @@ impl TableDelegate for RecordsDelegate {
         .separator()
         .item(item(
             tr!("ws.delete_row_menu"),
-            Icon::new(IconName::Delete),
+            Icon::empty().path("icons/trash.svg"),
             has_pk,
             RowAction::Delete,
         ))
@@ -566,6 +568,8 @@ pub struct RecordsView {
     show_detail: bool,
     detail_height: f32,
     resizing_detail: bool,
+    /// The floating pager is slid down into its tab.
+    pager_hidden: bool,
     resize_start_y: f32,
     resize_start_h: f32,
     /// Export to CSV: progress / outcome shown next to the export icon.
@@ -665,6 +669,7 @@ impl RecordsView {
             show_detail: false,
             detail_height: 190.0,
             resizing_detail: false,
+            pager_hidden: false,
             resize_start_y: 0.0,
             resize_start_h: 190.0,
             export_status: None,
@@ -2225,68 +2230,113 @@ impl Render for RecordsView {
 
         let lower = if rows_on_page > 0 { page * PAGE + 1 } else { 0 };
         let upper = page * PAGE + rows_on_page as u64;
-        let status_bar = h_flex()
-            .h(theme::scaled(28.))
-            .flex_none()
-            .items_center()
-            .gap_2()
-            .px_3()
-            .bg(p.statusbar)
-            .text_size(theme::scaled(theme::TEXT_XS))
-            .text_color(p.statusbar_fg)
-            .border_t_1()
-            .border_color(p.toolbar_border)
-            .child(if loading {
-                tr!("ws.fetching").to_string()
-            } else {
-                tr!("ws.range", from = lower, to = upper, total = total_label(total, exact)).to_string()
-            })
-            .child("·")
-            .child(if loading {
-                "—".to_string()
-            } else {
-                status_line(elapsed, rows_on_page, total, exact)
-            })
-            .child(div().flex_1())
-            .child(icon_btn(
-                "prev",
-                24.,
-                Icon::new(IconName::ChevronLeft).size_4(),
-                page > 0,
-                p.tree_hover,
-                None,
-                cx.listener(|this, _, _, cx| {
-                    this.state.update(cx, |s, cx| s.delegate_mut().prev_page(cx))
-                }),
-            ))
-            .child(tr!("ws.page", n = page + 1, count = page_count))
-            .child(icon_btn(
-                "next",
-                24.,
-                Icon::new(IconName::ChevronRight).size_4(),
-                has_next,
-                p.tree_hover,
-                None,
-                cx.listener(|this, _, _, cx| {
-                    this.state.update(cx, |s, cx| s.delegate_mut().next_page(cx))
-                }),
-            ));
-
-        let error_banner = error.map(|e| {
+        // The pager floats over the grid as a pill (v2 concept) and slides
+        // down into a small tab, so it never hides the last rows for good.
+        let range = if loading {
+            tr!("ws.fetching").to_string()
+        } else {
+            tr!("ws.range", from = lower, to = upper, total = total_label(total, exact)).to_string()
+        };
+        let timing = if loading { "—".to_string() } else { tr!("ws.elapsed", ms = elapsed).to_string() };
+        let hidden = self.pager_hidden;
+        let slide = Animation::new(Duration::from_millis(180)).with_easing(ease_out_quint());
+        let pager_body = if hidden {
             h_flex()
-                .m_2()
-                .px_2()
-                .py(theme::scaled(theme::SPACE_MD))
-                .rounded(px(theme::RADIUS_XS))
+                .id("pager-tab")
+                .occlude()
+                .cursor_pointer()
+                .h(theme::scaled(18.))
+                .px(theme::scaled(theme::SPACE_LG))
+                .items_center()
+                .justify_center()
+                .rounded_t(px(theme::RADIUS_MD))
+                .bg(p.accent)
                 .border_1()
-                .border_color(p.conn_err.opacity(0.4))
-                .bg(p.conn_err.opacity(0.1))
-                .text_color(p.conn_err)
-                .text_size(theme::scaled(theme::TEXT_MD))
-                .gap_2()
-                .child(Icon::new(IconName::TriangleAlert).size(theme::scaled(theme::ICON_LG)))
-                .child(e)
-        });
+                .border_b_0()
+                .border_color(p.toolbar_border)
+                .text_color(p.muted_fg)
+                .hover(|s| s.text_color(p.foreground))
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.pager_hidden = false;
+                    cx.notify();
+                }))
+                .child(Icon::new(IconName::ChevronUp).size_4())
+        } else {
+            h_flex()
+                .id("floating-pager")
+                .occlude()
+                .h(theme::scaled(36.))
+                .pl(theme::scaled(theme::SPACE_LG))
+                .pr(theme::scaled(theme::SPACE_XS))
+                .gap(theme::scaled(theme::SPACE_MD))
+                .items_center()
+                .rounded(px(theme::RADIUS_LG))
+                .bg(p.accent)
+                .border_1()
+                .border_color(p.toolbar_border)
+                .shadow_lg()
+                .text_size(theme::scaled(theme::TEXT_SM))
+                .text_color(p.foreground)
+                .child(div().font_weight(gpui::FontWeight::MEDIUM).child(range))
+                .child(div().w(px(1.)).h(theme::scaled(18.)).bg(p.toolbar_border))
+                .child(
+                    h_flex()
+                        .gap(theme::scaled(theme::SPACE_XS))
+                        .items_center()
+                        .child(icon_btn(
+                            "prev",
+                            24.,
+                            Icon::new(IconName::ChevronLeft).size_4(),
+                            page > 0,
+                            p.tree_hover,
+                            None,
+                            cx.listener(|this, _, _, cx| {
+                                this.state.update(cx, |s, cx| s.delegate_mut().prev_page(cx))
+                            }),
+                        ))
+                        .child(div().text_color(p.muted_fg).child(tr!("ws.page", n = page + 1, count = page_count)))
+                        .child(icon_btn(
+                            "next",
+                            24.,
+                            Icon::new(IconName::ChevronRight).size_4(),
+                            has_next,
+                            p.tree_hover,
+                            None,
+                            cx.listener(|this, _, _, cx| {
+                                this.state.update(cx, |s, cx| s.delegate_mut().next_page(cx))
+                            }),
+                        )),
+                )
+                .child(div().w(px(1.)).h(theme::scaled(18.)).bg(p.toolbar_border))
+                .child(div().text_color(p.muted_fg).child(timing))
+                .child(icon_btn(
+                    "pager-hide",
+                    24.,
+                    Icon::new(IconName::ChevronDown).size_4(),
+                    true,
+                    p.tree_hover,
+                    None,
+                    cx.listener(|this, _, _, cx| {
+                        this.pager_hidden = true;
+                        cx.notify();
+                    }),
+                ))
+        };
+        let rest = if hidden { 0. } else { theme::SPACE_LG };
+        let floating_pager = h_flex()
+            .absolute()
+            .left_0()
+            .right_0()
+            .bottom_0()
+            .justify_center()
+            .child(pager_body)
+            .with_animation(
+                gpui::ElementId::Name(if hidden { "pager-down".into() } else { "pager-up".into() }),
+                slide,
+                move |el, delta| el.bottom(theme::scaled(rest - 40. * (1. - delta))),
+            );
+
+        let error_banner = error.map(|e| crate::ui::badge::notice(crate::ui::badge::Status::Failed, e, cx).m_2());
 
         let view = cx.entity();
         v_flex()
@@ -2357,6 +2407,7 @@ impl Render for RecordsView {
                         t.child(DataTable::new(&self.state).stripe(true).bordered(false).with_size(Size::Large))
                     })
                     .when(!self.chart_view && cards, |t| t.child(self.render_doc_cards(cx)))
+                    .child(floating_pager)
                     .child(
                         canvas(
                             {
@@ -2374,7 +2425,6 @@ impl Render for RecordsView {
             )
             .when(self.show_detail, |this| this.child(detail_splitter))
             .child(detail)
-            .child(status_bar)
             // The record editor modal, on top of everything.
             .when(self.editor.is_some(), |this| this.child(self.render_editor(cx)))
             .when(self.doc_editor.is_some(), |this| this.child(self.render_doc_editor(cx)))
@@ -2415,10 +2465,10 @@ impl crate::ui::app::DataBridge {
                     .items_center()
                     .gap(theme::scaled(theme::SPACE_LG))
                     .child(
-                        div()
-                            .text_size(theme::scaled(46.))
-                            .text_color(p.muted_fg.opacity(0.7))
-                            .child("▦"),
+                        svg()
+                            .path("icons/empty-tables.svg")
+                            .size(theme::scaled(64.))
+                            .text_color(p.muted_fg),
                     )
                     .child(
                         div()

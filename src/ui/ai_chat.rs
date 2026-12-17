@@ -83,6 +83,7 @@ use crate::core::session::CancelToken;
 
 use crate::ui::app::DataBridge;
 use crate::ui::query::RESULT_LIMIT;
+use crate::ui::badge::{self, Status};
 use crate::ui::theme;
 
 /// A ```` ```chart ```` block's state in the transcript.
@@ -1692,7 +1693,7 @@ impl AiChatView {
                     .child(
                         Button::new("ai-provider-remove")
                             .ghost()
-                            .icon(Icon::new(IconName::Delete))
+                            .icon(Icon::empty().path("icons/trash.svg"))
                             .label(tr!("ai.remove"))
                             .tooltip(tr!("ai.remove_tip"))
                             .on_click(cx.listener(|this, _, window, cx| this.remove_provider(window, cx))),
@@ -1760,7 +1761,7 @@ impl AiChatView {
                     .child(
                         Button::new(("ai-conv-del", i))
                             .ghost()
-                            .icon(Icon::new(IconName::Delete))
+                            .icon(Icon::empty().path("icons/trash.svg"))
                             .tooltip(tr!("ai.delete"))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 cx.stop_propagation();
@@ -1874,16 +1875,13 @@ impl AiChatView {
 
         // The right padding keeps buttons clear of the scrollbar.
         let mut list = v_flex().gap_3().p_2().pr_5();
-        if self.entries.is_empty() {
+        // An empty chat stays empty; only a missing connection is explained.
+        if self.entries.is_empty() && !connected {
             list = list.child(
                 div()
                     .text_size(theme::scaled(theme::TEXT_CHAT))
                     .text_color(p.muted_fg)
-                    .child(if connected {
-                        tr!("ai.intro")
-                    } else {
-                        tr!("ai.connect_hint")
-                    }),
+                    .child(tr!("ai.connect_hint")),
             );
         }
         let last_ix = self.entries.len().saturating_sub(1);
@@ -1907,6 +1905,9 @@ impl AiChatView {
                         .min_w_0()
                         .p_2()
                         .children(self.render_reasoning(mi, reasoning.as_ref(), cx));
+                    if text.is_empty() && reasoning.is_none() && self.streaming && mi == last_ix {
+                        body = body.child(badge::badge(Status::Running, tr!("ai.thinking"), cx));
+                    }
                     let pending = self.streaming && mi == last_ix;
                     for (si, block) in ai::blocks(text).into_iter().enumerate() {
                         let seg = match block {
@@ -1944,7 +1945,14 @@ impl AiChatView {
                                         .gap_1()
                                         .px_1()
                                         .pb_1()
+                                        .items_center()
                                         .justify_end()
+                                        // Writes the AI wants to run wait for a
+                                        // deliberate click (red Run button).
+                                        .when(danger, |row| {
+                                            row.child(badge::badge(Status::Warning, tr!("ai.needs_confirm"), cx).ml_1())
+                                                .child(div().flex_1())
+                                        })
                                         .child(
                                             Button::new(SharedString::from(format!("ai-copy-{mi}-{si}")))
                                                 .ghost()
@@ -1994,18 +2002,11 @@ impl AiChatView {
                             .border_color(color.opacity(0.5))
                             .bg(p.background)
                             .child(
-                                h_flex()
-                                    .gap_1()
-                                    .px_2()
-                                    .pt_1()
-                                    .items_center()
-                                    .text_size(theme::scaled(theme::TEXT_SM))
-                                    .text_color(color)
-                                    .child(
-                                        Icon::new(if *ok { IconName::CircleCheck } else { IconName::TriangleAlert })
-                                            .size_3p5(),
-                                    )
-                                    .child(if *ok { tr!("ai.executed") } else { tr!("ai.failed") }),
+                                h_flex().px_1().pt_1().child(badge::badge(
+                                    if *ok { Status::Success } else { Status::Failed },
+                                    if *ok { tr!("ai.executed") } else { tr!("ai.failed") },
+                                    cx,
+                                )),
                             )
                             .child(mono_block(clip_lines(sql, 4), p.muted_fg))
                             .child(mono_block(clip_lines(outcome, 10), if *ok { p.foreground } else { p.conn_err })),

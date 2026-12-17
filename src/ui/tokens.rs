@@ -27,20 +27,20 @@ pub const RADIUS_MD: f32 = 8.; // rail buttons, tiles
 pub const RADIUS_LG: f32 = 10.; // islands (panels), dialogs
 
 /// Type scale for chrome text.
-pub const TEXT_XS: f32 = 11.; // badges, hints, captions
-pub const TEXT_SM: f32 = 12.; // secondary text, toolbars, metadata
-pub const TEXT_MD: f32 = 13.; // body: tree rows, tabs, cells, menus
-pub const TEXT_LG: f32 = 14.; // emphasis, card titles
-pub const TEXT_XL: f32 = 16.; // dialog and screen titles
+pub const TEXT_XS: f32 = 12.; // badges, hints, captions
+pub const TEXT_SM: f32 = 13.; // secondary text, toolbars, metadata
+pub const TEXT_MD: f32 = 14.; // body: tree rows, tabs, cells, menus
+pub const TEXT_LG: f32 = 15.; // emphasis, card titles
+pub const TEXT_XL: f32 = 18.; // dialog and screen titles
 /// AI chat transcript: read at length, so larger than the chrome.
 pub const TEXT_CHAT: f32 = 15.; // messages
 pub const TEXT_CHAT_CODE: f32 = 14.; // statements and their outcomes
 
-/// Icon sizes by role. Controls and strips use `size_4()` (1 rem = `MD`).
+/// Icon sizes by role. Controls and strips use `size_4()` (1 rem = 16 px).
 pub const ICON_SM: f32 = 12.; // chevrons
-pub const ICON_MD: f32 = 14.; // rows, search, inline glyphs
-pub const ICON_LG: f32 = 16.; // large hit targets
-pub const ICON_XL: f32 = 18.; // the left rail
+pub const ICON_MD: f32 = 15.; // rows, search, inline glyphs
+pub const ICON_LG: f32 = 18.; // large hit targets
+pub const ICON_XL: f32 = 20.; // the left rail
 
 /// Control sizing — one look for every toolbar (records, SQL, results,
 /// AI chat).
@@ -48,27 +48,29 @@ pub const ICON_XL: f32 = 18.; // the left rail
 /// - Strips (toolbars, pane headers, the AI composer bar): `TOOLBAR_H`.
 /// - Every control on them — buttons with or without a label, icon
 ///   buttons, dropdown triggers, toggles, inputs: `CONTROL_H`, which is
-///   gpui-component's `Size::Medium` (h_8 = 2 rem at the 14 px base), i.e.
+///   gpui-component's `Size::Medium` (h_8 = 2 rem at the 16 px base), i.e.
 ///   the kit's default size. Never `.xsmall()` / `.small()` on a control.
 /// - Chips (tag-like pick lists: providers, models, presets): `Size::Small`.
-/// - Icons on controls and strips: `size_4()` (1 rem = 14 px, the kit's
+/// - Icons on controls and strips: `size_4()` (1 rem = 16 px, the kit's
 ///   Medium icon), never a fixed `px(..)` — those ignore the interface scale.
 /// - Actions inside a list row or a tab (a row's "⋮", a schema's "+", a
 ///   tab's close): `ROW_ACTION`.
-pub const TOOLBAR_H: f32 = 40.;
-pub const CONTROL_H: f32 = 28.;
-pub const ROW_ACTION: f32 = 20.;
+pub const TOOLBAR_H: f32 = 44.;
+pub const CONTROL_H: f32 = 32.;
+pub const ROW_ACTION: f32 = 22.;
+/// Status badges (`ui::badge`).
+pub const BADGE_H: f32 = 24.;
 
 /// Lists and trees: one row, a dense row (a table's columns), and one
 /// level of indentation.
-pub const ROW_H: f32 = 28.;
-pub const ROW_DENSE_H: f32 = 24.;
-pub const INDENT: f32 = 14.;
+pub const ROW_H: f32 = 30.;
+pub const ROW_DENSE_H: f32 = 26.;
+pub const INDENT: f32 = 16.;
 
 /// The left rail and its buttons; panel headers with two lines of text.
-pub const RAIL_W: f32 = 40.;
-pub const RAIL_BTN: f32 = 34.;
-pub const HEADER_H: f32 = 48.;
+pub const RAIL_W: f32 = 44.;
+pub const RAIL_BTN: f32 = 36.;
+pub const HEADER_H: f32 = 52.;
 
 #[cfg(test)]
 mod tests {

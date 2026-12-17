@@ -36,7 +36,7 @@ pub const GROUPS: &[(&str, &[&str])] = &[
     ),
     ("colors.group_grid", &["table_header", "table_border", "table_row_alt", "table_selected"]),
     ("colors.group_types", &["number", "string", "date", "keyword", "json", "uuid", "comment"]),
-    ("colors.group_status", &["conn_ok", "conn_err", "warning"]),
+    ("colors.group_status", &["conn_ok", "conn_err", "warning", "info", "pending", "sent"]),
     ("colors.group_charts", &["chart_1", "chart_2", "chart_3", "chart_4", "chart_5"]),
 ];
 

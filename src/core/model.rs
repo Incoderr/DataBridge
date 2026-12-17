@@ -1568,19 +1568,6 @@ pub struct Relation {
     pub to_column: String,
 }
 
-/// Result metadata status line: `N rows fetched in X ms`.
-pub fn status_line(elapsed_ms: u32, row_count: usize, total: u64, exact: bool) -> String {
-    let plural = if row_count == 1 { "" } else { "s" };
-    if total > row_count as u64 {
-        format!(
-            "{row_count} row{plural} fetched in {elapsed_ms} ms (truncated; {} total)",
-            total_label(total, exact)
-        )
-    } else {
-        format!("{row_count} row{plural} fetched in {elapsed_ms} ms")
-    }
-}
-
 /// `Number.toLocaleString("en-US")` equivalent: 24812 -> "24,812".
 pub fn group_digits(n: u64) -> String {
     let s = n.to_string();

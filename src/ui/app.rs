@@ -1053,6 +1053,9 @@ impl Render for DataBridge {
             }))
             .relative()
             .size_full()
+            // Body text: the rem is 16 px for the kit's widgets
+            // (`settings::BASE_FONT_SIZE`), our chrome reads at `TEXT_MD`.
+            .text_size(theme::scaled(theme::TEXT_MD))
             .when(resizing, |this| this.cursor_col_resize())
             // Files dragged over the window → raise the drop hint.
             .on_drag_move::<ExternalPaths>(cx.listener(
@@ -1377,16 +1380,7 @@ impl DataBridge {
                             .child(tr!("app.drop_body", name = name)),
                     )
                     .when_some(error, |this, e| {
-                        this.child(
-                            div()
-                                .px_2()
-                                .py(theme::scaled(theme::SPACE_SM))
-                                .rounded(px(theme::RADIUS_XS))
-                                .bg(p.conn_err.opacity(0.1))
-                                .text_size(theme::scaled(theme::TEXT_MD))
-                                .text_color(p.conn_err)
-                                .child(e),
-                        )
+                        this.child(crate::ui::badge::notice(crate::ui::badge::Status::Failed, e, cx))
                     }),
             )
             .child(

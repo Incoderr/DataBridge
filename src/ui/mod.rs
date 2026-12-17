@@ -6,6 +6,7 @@ pub mod app;
 pub mod chart;
 pub mod colors;
 pub mod assets;
+pub mod badge;
 pub mod completion;
 pub mod connect;
 pub mod diagram;
