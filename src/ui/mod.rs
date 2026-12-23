@@ -10,6 +10,8 @@ pub mod badge;
 pub mod completion;
 pub mod connect;
 pub mod diagram;
+pub mod diagram_layout;
+pub mod diagram_route;
 pub mod editing;
 pub mod keymap;
 pub mod nav_tree;

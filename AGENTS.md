@@ -203,7 +203,11 @@ so grids, tree and diagrams refresh.
   (their notes have a "GPUI upgrade" section). GPUI follows recent stable
   Rust: a build error in `gpui-macros` usually means `rustup update stable`.
 - **Colors:** `Colorize::mix(other, f)` weights `other` by `f` (inverted
-  before GPUI Kit 1.0).
+  before GPUI Kit 1.0). It interpolates the hue (orange into a dark blue
+  background turns red); `mix_oklab` keeps it, but weights `self` by `f`.
+- **Schema diagram:** `ui/diagram_layout.rs` places the cards,
+  `ui/diagram_route.rs` routes the lines; both are pure. Lines of different
+  target columns must never overlap (`laid_out_schemas_have_no_overlaps`).
 - **Secrets:** passwords, full URLs, SSH and AI keys live only in the OS
   keyring (service "DataBridge"). Never write them to JSON on disk; URLs on
   screen go through `model::mask_url_secrets`.

@@ -1,11 +1,14 @@
 //! Schema diagram: a Supabase-style relationships view (React Flow-ish).
 //!
-//! Table cards are draggable nodes, foreign-key edges are bezier paths
-//! painted on a canvas layer below them, from the FK column's row to the
-//! referenced column's row, with a dot at each end. Cards start in an
-//! automatic layered layout (`auto_layout`: referenced tables left of the
-//! tables pointing at them, unrelated ones in a grid below; the toolbar's
-//! layout button re-runs it). Hovering or clicking a card highlights its
+//! Table cards are draggable nodes, foreign keys are right-angled lines
+//! painted on a canvas layer below them, from the FK column's row (a dot)
+//! to the referenced column's row (an arrowhead). Where the cards go is
+//! `diagram_layout`'s job (layered: referenced tables left of the tables
+//! pointing at them, unrelated ones in a grid below; the toolbar's layout
+//! button re-runs it), where the lines go is `diagram_route`'s: around the
+//! cards, never on top of each other. Keys to the same column share a color
+//! and may join into one trunk. Routes are cached in `lines` and only
+//! recomputed when a card moves. Hovering or clicking a card highlights its
 //! edges and related tables and dims the rest; hovering a column row
 //! highlights that column's edge. Pan by dragging the background,
 //! zoom with the wheel or the toolbar buttons, `fit` re-frames everything.
@@ -18,6 +21,7 @@ use std::cell::Cell;
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use gpui::prelude::*;
 use gpui::{
@@ -29,8 +33,10 @@ use gpui::{
 
 use crate::core::model::{DbConnection, NodeKind, Relation, TableMeta};
 use crate::core::session::SessionHandle;
+use crate::ui::diagram_layout::{Link, layout};
+use crate::ui::diagram_route::{Edge, Rect, route};
 use crate::ui::theme;
-use gpui_component::{h_flex, v_flex};
+use gpui_component::{Colorize, h_flex, v_flex};
 
 // Node metrics, in diagram space (multiplied by `zoom` when painted).
 const NODE_W: f32 = 224.0;
@@ -59,17 +65,23 @@ enum Drag {
 /// A press that moved less than this is a click (select), not a drag.
 const CLICK_SLOP: f32 = 4.0;
 
-/// One FK edge, ready to paint: endpoints in diagram space, the direction
-/// each end leaves its card (+1 right, −1 left) and whether it is
-/// highlighted.
-#[derive(Clone, Copy)]
-struct EdgeGeom {
-    from: (f32, f32),
-    to: (f32, f32),
-    from_dir: f32,
-    to_dir: f32,
-    hot: bool,
+/// One foreign key, ready to paint: its corners in diagram space.
+struct EdgeLine {
+    /// Index into `SchemaDiagram::relations`.
+    relation: usize,
+    /// The referenced column; keys to the same one share it (and a color).
+    net: usize,
+    points: Vec<(f32, f32)>,
 }
+
+/// Corner radius, arrowhead length and half width, at zoom 1.
+const EDGE_RADIUS: f32 = 8.0;
+const ARROW_L: f32 = 8.0;
+const ARROW_W: f32 = 4.5;
+/// A dragged card re-routes every line on each mouse move while that takes
+/// less than this; beyond it only its own lines follow until it is dropped.
+const LIVE_ROUTING: Duration = Duration::from_millis(8);
+const MIN_ZOOM: f32 = 0.1;
 
 pub struct SchemaDiagram {
     conn: DbConnection,
@@ -85,6 +97,10 @@ pub struct SchemaDiagram {
     pending_fit: bool,
     /// table name -> node origin (top-left, diagram space)
     pos: HashMap<String, (f32, f32)>,
+    /// Routed foreign keys for the current `pos`; `None` = route again.
+    lines: Option<Rc<Vec<EdgeLine>>>,
+    /// How long the last full routing took (see `LIVE_ROUTING`).
+    route_time: Duration,
     drag: Drag,
     pan: (f32, f32),
     zoom: f32,
@@ -124,6 +140,8 @@ impl SchemaDiagram {
             load_id: 0,
             pending_fit: true,
             pos,
+            lines: None,
+            route_time: Duration::ZERO,
             drag: Drag::None,
             pan: (0., 0.),
             zoom: 1.,
@@ -165,6 +183,7 @@ impl SchemaDiagram {
                             this.pending_fit = true;
                         }
                         this.relations = relations;
+                        this.lines = None;
                     }
                     Ok(Err(e)) => this.error = Some(e.message().to_string()),
                     Err(_) => {}
@@ -183,6 +202,7 @@ impl SchemaDiagram {
     /// Re-run the automatic layout and frame it (toolbar button).
     fn relayout(&mut self) {
         self.pos = layout_of(&self.tables, &self.relations);
+        self.lines = None;
         self.arranged = false;
         self.fit();
     }
@@ -201,7 +221,8 @@ impl SchemaDiagram {
         self.focus_table().is_some_and(|t| r.from_table == t || r.to_table == t)
     }
 
-    /// Frame every node inside the canvas (uses the last known bounds).
+    /// Frame every card and line inside the canvas (uses the last known
+    /// bounds).
     pub fn fit(&mut self) {
         let bounds = self.bounds.get();
         let (cw, ch) = (
@@ -220,36 +241,81 @@ impl SchemaDiagram {
             max.0 = max.0.max(x + NODE_W);
             max.1 = max.1.max(y + node_height(t));
         }
+        for &(x, y) in self.lines().iter().flat_map(|l| &l.points) {
+            min = (min.0.min(x), min.1.min(y));
+            max = (max.0.max(x), max.1.max(y));
+        }
         let bw = (max.0 - min.0).max(1.);
         let bh = (max.1 - min.1).max(1.);
-        let z = (((cw - 64.) / bw).min((ch - 64.) / bh)).clamp(0.25, 1.25);
+        let z = (((cw - 64.) / bw).min((ch - 64.) / bh)).clamp(MIN_ZOOM, 1.25);
         self.zoom = z;
         self.pan.0 = (cw - (min.0 + max.0) * z) / 2.;
         self.pan.1 = (ch - (min.1 + max.1) * z) / 2.;
     }
 
-    /// One FK edge in diagram space: from the FK column's row to the
-    /// referenced column's row, on the sides that face each other; cards
-    /// that overlap horizontally (stacked, or a self-reference) get a loop
-    /// out of their right sides instead of a curve under the cards.
-    fn edge_geom(&self, r: &Relation) -> Option<EdgeGeom> {
-        let from_meta = self.tables.iter().find(|t| t.name == r.from_table)?;
-        let to_meta = self.tables.iter().find(|t| t.name == r.to_table)?;
-        let fp = self.pos.get(&r.from_table)?;
-        let tp = self.pos.get(&r.to_table)?;
-        let fcol = from_meta.columns.iter().position(|c| c.name == r.from_column)? as f32;
-        let tcol = to_meta.columns.iter().position(|c| c.name == r.to_column)? as f32;
-        let fy = fp.1 + HEADER_H + ROW_H * (fcol + 0.5);
-        let ty = tp.1 + HEADER_H + ROW_H * (tcol + 0.5);
-        const GAP: f32 = 16.;
-        let (fx, fd, tx, td) = if tp.0 + NODE_W + GAP <= fp.0 {
-            (fp.0, -1., tp.0 + NODE_W, 1.)
-        } else if fp.0 + NODE_W + GAP <= tp.0 {
-            (fp.0 + NODE_W, 1., tp.0, -1.)
-        } else {
-            (fp.0 + NODE_W, 1., tp.0 + NODE_W, 1.)
-        };
-        Some(EdgeGeom { from: (fx, fy), to: (tx, ty), from_dir: fd, to_dir: td, hot: self.is_hot(r) })
+    /// Route the foreign keys around the cards: all of them, or only those
+    /// of one table.
+    fn route_lines(&self, only: Option<&str>) -> Vec<EdgeLine> {
+        let cards: Vec<Rect> = self
+            .tables
+            .iter()
+            .map(|t| {
+                let (x, y) = self.pos.get(&t.name).copied().unwrap_or((0., 0.));
+                (x, y, x + NODE_W, y + node_height(t))
+            })
+            .collect();
+        let (mut relations, mut edges) = (Vec::new(), Vec::new());
+        for (i, l) in links_of(&self.tables, &self.relations) {
+            let r = &self.relations[i];
+            if only.is_some_and(|t| r.from_table != t && r.to_table != t) {
+                continue;
+            }
+            relations.push(i);
+            edges.push(Edge {
+                from: l.from,
+                to: l.to,
+                from_y: cards[l.from].1 + l.from_off,
+                to_y: cards[l.to].1 + l.to_off,
+                net: l.net,
+            });
+        }
+        let routes = route(&cards, &edges);
+        relations
+            .into_iter()
+            .zip(edges)
+            .zip(routes)
+            .map(|((relation, e), points)| EdgeLine { relation, net: e.net, points })
+            .collect()
+    }
+
+    /// The lines to paint, routed again if a card has moved.
+    fn lines(&mut self) -> Rc<Vec<EdgeLine>> {
+        if let Some(lines) = &self.lines {
+            return lines.clone();
+        }
+        let start = Instant::now();
+        let lines = Rc::new(self.route_lines(None));
+        self.route_time = start.elapsed();
+        self.lines = Some(lines.clone());
+        lines
+    }
+
+    /// A card is being dragged: bring its lines (or all) along.
+    fn card_moved(&mut self, table: &str) {
+        if self.route_time < LIVE_ROUTING {
+            self.lines = None;
+            return;
+        }
+        let moved = self.route_lines(Some(table));
+        let Some(old) = self.lines.take() else { return };
+        let mut lines: Vec<EdgeLine> = Rc::try_unwrap(old).unwrap_or_else(|old| {
+            old.iter()
+                .map(|l| EdgeLine { relation: l.relation, net: l.net, points: l.points.clone() })
+                .collect()
+        });
+        lines.retain(|l| !moved.iter().any(|m| m.relation == l.relation));
+        lines.extend(moved);
+        self.lines = Some(Rc::new(lines));
     }
 
     /// One table card: header + column rows, colored kinds, PK/FK badges.
@@ -498,7 +564,7 @@ impl Render for SchemaDiagram {
                 gpui_component::IconName::Minus,
                 hover,
                 cx.listener(|this, _, _, cx| {
-                    this.zoom = (this.zoom / 1.25).max(0.25);
+                    this.zoom = (this.zoom / 1.25).max(MIN_ZOOM);
                     cx.notify();
                 }),
             ))
@@ -550,14 +616,18 @@ impl Render for SchemaDiagram {
                 }),
             ));
 
-        // ---------------- edges: precomputed geometry (diagram space) ----
-        let edges: Vec<EdgeGeom> = self.relations.iter().filter_map(|r| self.edge_geom(r)).collect();
-        let any_hot = edges.iter().any(|e| e.hot);
+        // ---------------- edges ----------------
+        let lines = self.lines();
+        let hot: Vec<bool> = lines.iter().map(|l| self.is_hot(&self.relations[l.relation])).collect();
+        let any_hot = hot.contains(&true);
         let z = self.zoom;
         let pan = self.pan;
         let bounds_cell = self.bounds.clone();
-        let cold_color = p.primary.opacity(if any_hot { 0.15 } else { 0.5 });
-        let hot_color = p.primary;
+        // One color per referenced column, so lines stay apart where they
+        // cross (the fifth chart color is the error red). Opaque mixes, as
+        // trunks are painted once per key; in Oklab, which keeps the hue.
+        let colors = [p.chart_1, p.chart_2, p.chart_3, p.chart_4];
+        let background = p.background;
         let edges_canvas = canvas(
             move |bounds, _, _| {
                 // Cache the canvas geometry for the wheel-zoom anchor math.
@@ -567,37 +637,43 @@ impl Render for SchemaDiagram {
                 let o = bounds.origin;
                 let to_screen = |(x, y): (f32, f32)| point(o.x + px(x * z + pan.0), o.y + px(y * z + pan.1));
                 // Cold edges first, the highlighted ones on top.
-                for hot in [false, true] {
-                    let mut b = PathBuilder::stroke(px(if hot { 2.5 } else { 1.5 }));
-                    let mut dots = Vec::new();
-                    let mut any = false;
-                    for e in edges.iter().filter(|e| e.hot == hot) {
-                        let (a, c) = (to_screen(e.from), to_screen(e.to));
-                        // Control points leave each card horizontally; a
-                        // loop (both ends on the right) bulges past both.
-                        let (c1x, c2x) = if e.from_dir == e.to_dir {
-                            let x = a.x.max(c.x) + px(56. * z);
-                            (x, x)
-                        } else {
-                            let k = ((c.x - a.x).abs() / 2.).max(px(40. * z));
-                            (a.x + k * e.from_dir, c.x + k * e.to_dir)
-                        };
-                        b.move_to(a);
-                        b.cubic_bezier_to(c, point(c1x, a.y), point(c2x, c.y));
-                        dots.extend([a, c]);
-                        any = true;
-                    }
-                    if !any {
-                        continue;
-                    }
-                    let color = if hot { hot_color } else { cold_color };
-                    if let Ok(path) = b.build() {
-                        window.paint_path(path, color);
-                    }
-                    let r = px((if hot { 3.5 } else { 2.5 }) * z.max(0.6));
-                    for d in dots {
-                        let rect = Bounds::new(point(d.x - r, d.y - r), gpui::size(r * 2., r * 2.));
-                        window.paint_quad(gpui::fill(rect, color).corner_radii(r));
+                for on in [false, true] {
+                    for (c, color) in colors.iter().enumerate() {
+                        let mut stroke = PathBuilder::stroke(px(if on { 2.5 } else { 1.5 }));
+                        let mut arrows = PathBuilder::fill();
+                        let mut dots = Vec::new();
+                        let mut tips: Vec<(f32, f32)> = Vec::new();
+                        for (l, _) in lines.iter().zip(&hot).filter(|(l, h)| **h == on && l.net % colors.len() == c) {
+                            stroke_line(&mut stroke, &l.points, z, &to_screen);
+                            let n = l.points.len();
+                            let (tip, before) = (l.points[n - 1], l.points[n - 2]);
+                            let back = tip.0 + ARROW_L * (before.0 - tip.0).signum();
+                            // Keys to one column end in the same arrow. Draw it
+                            // once: the fill is even-odd, so a second one on
+                            // top would leave it hollow.
+                            let drawn = |t: &(f32, f32)| (t.0 - tip.0).abs() < 1. && (t.1 - tip.1).abs() < 1.;
+                            if !tips.iter().any(drawn) {
+                                tips.push(tip);
+                                arrows.move_to(to_screen(tip));
+                                arrows.line_to(to_screen((back, tip.1 - ARROW_W)));
+                                arrows.line_to(to_screen((back, tip.1 + ARROW_W)));
+                                arrows.close();
+                            }
+                            dots.push(to_screen(l.points[0]));
+                        }
+                        if dots.is_empty() {
+                            continue;
+                        }
+                        let strength = if on { 1. } else if any_hot { 0.2 } else { 0.8 };
+                        let color = color.mix_oklab(background, strength);
+                        for path in [stroke.build(), arrows.build()].into_iter().flatten() {
+                            window.paint_path(path, color);
+                        }
+                        let r = px((if on { 3.5 } else { 3. }) * z);
+                        for d in dots {
+                            let rect = Bounds::new(point(d.x - r, d.y - r), gpui::size(r * 2., r * 2.));
+                            window.paint_quad(gpui::fill(rect, color).corner_radii(r));
+                        }
                     }
                 }
             },
@@ -657,6 +733,7 @@ impl Render for SchemaDiagram {
                             pos.0 += dx;
                             pos.1 += dy;
                         }
+                        this.card_moved(&name);
                         this.arranged = true;
                         cx.notify();
                     }
@@ -672,7 +749,7 @@ impl Render for SchemaDiagram {
                 // Inverted: wheel up zooms out, wheel down zooms in.
                 let factor = if dy < 0. { 0.9 } else { 1.1 };
                 let old = this.zoom;
-                let new = (old * factor).clamp(0.25, 2.);
+                let new = (old * factor).clamp(MIN_ZOOM, 2.);
                 if new == old {
                     return;
                 }
@@ -713,6 +790,8 @@ impl Render for SchemaDiagram {
                                             this.selected =
                                                 (this.selected.as_deref() != Some(table.as_str())).then_some(table);
                                         }
+                                        // Dropped: the other lines make way.
+                                        Drag::Node { .. } => this.lines = None,
                                         Drag::Pan { start, last } if !moved(start, last) => this.selected = None,
                                         _ => {}
                                     }
@@ -739,170 +818,58 @@ impl Render for SchemaDiagram {
     }
 }
 
-/// `auto_layout` over the cards' heights.
-fn layout_of(tables: &[Arc<TableMeta>], relations: &[Relation]) -> HashMap<String, (f32, f32)> {
-    let nodes: Vec<(&str, f32)> = tables.iter().map(|t| (t.name.as_str(), node_height(t))).collect();
-    auto_layout(&nodes, relations)
+/// Add one edge to a path: its corners, rounded.
+fn stroke_line(
+    b: &mut PathBuilder,
+    points: &[(f32, f32)],
+    z: f32,
+    to_screen: &impl Fn((f32, f32)) -> gpui::Point<Pixels>,
+) {
+    b.move_to(to_screen(points[0]));
+    for w in points.windows(3) {
+        let (a, corner, c) = (w[0], w[1], w[2]);
+        let reach = |p: (f32, f32)| (p.0 - corner.0).abs() + (p.1 - corner.1).abs();
+        let r = EDGE_RADIUS.min(reach(a) / 2.).min(reach(c) / 2.);
+        let towards = |p: (f32, f32)| {
+            let t = r / reach(p).max(0.01);
+            (corner.0 + (p.0 - corner.0) * t, corner.1 + (p.1 - corner.1) * t)
+        };
+        b.line_to(to_screen(towards(a)));
+        // Too small to see a curve in.
+        if r * z < 1. {
+            b.line_to(to_screen(corner));
+        } else {
+            b.curve_to(to_screen(towards(c)), to_screen(corner));
+        }
+    }
+    b.line_to(to_screen(points[points.len() - 1]));
 }
 
-// ---------------- automatic layout ----------------
-
-/// Horizontal gap between layers and vertical gap between stacked cards.
-const GAP_X: f32 = 120.0;
-const GAP_Y: f32 = 40.0;
-
-/// Layered left-to-right layout (Sugiyama-lite), pure so it is testable:
-/// referenced tables sit left of the tables that point at them (a table's
-/// layer = the longest FK chain above it), each layer is ordered by the
-/// average position of its neighbours (one sweep down, one up) to keep
-/// edges short and uncrossed, and layers are centered on each other.
-/// Tables without relations go into a grid below. `nodes` = (name, card
-/// height) in display order; returns top-left origins in diagram space.
-fn auto_layout(nodes: &[(&str, f32)], relations: &[Relation]) -> HashMap<String, (f32, f32)> {
-    let n = nodes.len();
-    let ix: HashMap<&str, usize> = nodes.iter().enumerate().map(|(i, (name, _))| (*name, i)).collect();
-    let mut parents: Vec<Vec<usize>> = vec![Vec::new(); n];
-    let mut children: Vec<Vec<usize>> = vec![Vec::new(); n];
-    for r in relations {
-        let (Some(&c), Some(&p)) = (ix.get(r.from_table.as_str()), ix.get(r.to_table.as_str())) else {
+/// The relations whose tables and columns are all on the canvas (with
+/// their index), as links between cards.
+fn links_of(tables: &[Arc<TableMeta>], relations: &[Relation]) -> Vec<(usize, Link)> {
+    let card: HashMap<&str, usize> = tables.iter().enumerate().map(|(i, t)| (t.name.as_str(), i)).collect();
+    let row = |t: usize, column: &str| tables[t].columns.iter().position(|c| c.name == column);
+    let offset = |row: usize| HEADER_H + ROW_H * (row as f32 + 0.5);
+    let mut nets: HashMap<(usize, usize), usize> = HashMap::new();
+    let mut links = Vec::new();
+    for (i, r) in relations.iter().enumerate() {
+        let (Some(&from), Some(&to)) = (card.get(r.from_table.as_str()), card.get(r.to_table.as_str())) else {
             continue;
         };
-        if c == p || parents[c].contains(&p) {
+        let (Some(from_row), Some(to_row)) = (row(from, &r.from_column), row(to, &r.to_column)) else {
             continue;
-        }
-        parents[c].push(p);
-        children[p].push(c);
+        };
+        let next = nets.len();
+        let net = *nets.entry((to, to_row)).or_insert(next);
+        links.push((i, Link { from, to, from_off: offset(from_row), to_off: offset(to_row), net }));
     }
-
-    // Layer = longest path to a root along FK edges (cycles are cut where
-    // the walk meets a table already on its stack).
-    fn rank_of(i: usize, parents: &[Vec<usize>], rank: &mut [Option<usize>], on_stack: &mut [bool]) -> usize {
-        if let Some(r) = rank[i] {
-            return r;
-        }
-        on_stack[i] = true;
-        let mut r = 0;
-        for &p in &parents[i] {
-            if !on_stack[p] {
-                r = r.max(rank_of(p, parents, rank, on_stack) + 1);
-            }
-        }
-        on_stack[i] = false;
-        rank[i] = Some(r);
-        r
-    }
-    let mut rank = vec![None; n];
-    let mut on_stack = vec![false; n];
-    let linked: Vec<usize> = (0..n).filter(|&i| !parents[i].is_empty() || !children[i].is_empty()).collect();
-    let mut layers: Vec<Vec<usize>> = Vec::new();
-    for &i in &linked {
-        let r = rank_of(i, &parents, &mut rank, &mut on_stack);
-        if layers.len() <= r {
-            layers.resize(r + 1, Vec::new());
-        }
-        layers[r].push(i);
-    }
-
-    // Order inside layers: hubs first in the leftmost layer, then by the
-    // barycenter of the neighbours in the previous / next layer.
-    let mut order = vec![0f32; n];
-    let set_order = |layer: &[usize], order: &mut [f32]| {
-        for (k, &i) in layer.iter().enumerate() {
-            order[i] = k as f32;
-        }
-    };
-    let bary = |of: &[usize], order: &[f32]| -> Option<f32> {
-        (!of.is_empty()).then(|| of.iter().map(|&j| order[j]).sum::<f32>() / of.len() as f32)
-    };
-    if let Some(first) = layers.first_mut() {
-        first.sort_by(|&a, &b| children[b].len().cmp(&children[a].len()).then(nodes[a].0.cmp(nodes[b].0)));
-        set_order(first, &mut order);
-    }
-    for k in 1..layers.len() {
-        let mut layer = std::mem::take(&mut layers[k]);
-        layer.sort_by(|&a, &b| {
-            let (ba, bb) = (bary(&parents[a], &order).unwrap_or(f32::MAX), bary(&parents[b], &order).unwrap_or(f32::MAX));
-            ba.total_cmp(&bb).then(nodes[a].0.cmp(nodes[b].0))
-        });
-        set_order(&layer, &mut order);
-        layers[k] = layer;
-    }
-    for k in (0..layers.len().saturating_sub(1)).rev() {
-        let mut layer = std::mem::take(&mut layers[k]);
-        let key: HashMap<usize, f32> =
-            layer.iter().map(|&i| (i, bary(&children[i], &order).unwrap_or(order[i]))).collect();
-        layer.sort_by(|a, b| key[a].total_cmp(&key[b]));
-        set_order(&layer, &mut order);
-        layers[k] = layer;
-    }
-
-    let mut pos = HashMap::new();
-    let height = |i: usize| nodes[i].1;
-    let span = |layer: &[usize]| -> f32 {
-        layer.iter().map(|&i| height(i)).sum::<f32>() + GAP_Y * layer.len().saturating_sub(1) as f32
-    };
-    let tallest = layers.iter().map(|l| span(l)).fold(0f32, f32::max);
-    for (k, layer) in layers.iter().enumerate() {
-        let x = k as f32 * (NODE_W + GAP_X);
-        let mut y = (tallest - span(layer)) / 2.;
-        for &i in layer {
-            pos.insert(nodes[i].0.to_string(), (x, y));
-            y += height(i) + GAP_Y;
-        }
-    }
-
-    // Unrelated tables: a grid under the graph, as wide as the graph.
-    let isolated: Vec<usize> = (0..n).filter(|i| !linked.contains(i)).collect();
-    let cols = layers.len().max(3);
-    let mut y = if layers.is_empty() { 0. } else { tallest + GAP_Y * 2. };
-    for row in isolated.chunks(cols) {
-        for (c, &i) in row.iter().enumerate() {
-            pos.insert(nodes[i].0.to_string(), (c as f32 * (NODE_W + GAP_X / 2.), y));
-        }
-        y += row.iter().map(|&i| height(i)).fold(0f32, f32::max) + GAP_Y;
-    }
-    pos
+    links
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn rel(from: &str, to: &str) -> Relation {
-        Relation { from_table: from.into(), from_column: "x_id".into(), to_table: to.into(), to_column: "id".into() }
-    }
-
-    fn overlaps(a: (f32, f32, f32), b: (f32, f32, f32)) -> bool {
-        a.0 < b.0 + NODE_W && b.0 < a.0 + NODE_W && a.1 < b.1 + b.2 && b.1 < a.1 + a.2
-    }
-
-    #[test]
-    fn referenced_tables_sit_left_and_nothing_overlaps() {
-        let nodes = [("users", 162.), ("orders", 140.), ("products", 162.), ("sessions", 118.), ("user_summary", 118.)];
-        let pos = auto_layout(&nodes, &[rel("orders", "users"), rel("sessions", "users")]);
-        let (u, o, s) = (pos["users"], pos["orders"], pos["sessions"]);
-        assert!(u.0 < o.0 && o.0 == s.0, "{pos:?}");
-        // Unrelated tables below the whole graph.
-        let graph_bottom = [(o, 140.), (s, 118.), (u, 162.)].iter().map(|(p, h)| p.1 + h).fold(0., f32::max);
-        assert!(pos["products"].1 >= graph_bottom && pos["user_summary"].1 >= graph_bottom);
-        let rects: Vec<(f32, f32, f32)> = nodes.iter().map(|(n, h)| (pos[*n].0, pos[*n].1, *h)).collect();
-        for i in 0..rects.len() {
-            for j in i + 1..rects.len() {
-                assert!(!overlaps(rects[i], rects[j]), "{} / {}", nodes[i].0, nodes[j].0);
-            }
-        }
-    }
-
-    #[test]
-    fn chains_cycles_and_self_references_stay_finite() {
-        let nodes = [("a", 50.), ("b", 50.), ("c", 50.), ("d", 50.)];
-        let pos = auto_layout(&nodes, &[rel("b", "a"), rel("c", "b"), rel("a", "c"), rel("d", "d"), rel("c", "a")]);
-        assert_eq!(pos.len(), 4);
-        assert!(pos.values().all(|p| p.0.is_finite() && p.1.is_finite()));
-        // A self-reference alone does not make a table part of the graph.
-        assert!(pos["d"].1 > pos["a"].1.max(pos["b"].1).max(pos["c"].1));
-        // No relations at all: a plain grid from the origin.
-        let grid = auto_layout(&nodes, &[]);
-        assert_eq!(grid["a"], (0., 0.));
-    }
+/// The automatic layout: table name -> top-left origin.
+fn layout_of(tables: &[Arc<TableMeta>], relations: &[Relation]) -> HashMap<String, (f32, f32)> {
+    let heights: Vec<f32> = tables.iter().map(|t| node_height(t)).collect();
+    let links: Vec<Link> = links_of(tables, relations).into_iter().map(|(_, l)| l).collect();
+    tables.iter().map(|t| t.name.clone()).zip(layout(NODE_W, &heights, &links)).collect()
 }
