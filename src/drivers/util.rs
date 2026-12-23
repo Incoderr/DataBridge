@@ -99,14 +99,20 @@ macro_rules! bind_cell {
 }
 pub(crate) use bind_cell;
 
-/// Statement failure with the server's own message (`no such table: dual`,
-/// syntax errors, …) — a bare "query failed" leaves the user guessing.
-pub(crate) fn query_error(e: sqlx::Error) -> crate::core::error::DbError {
+/// A failed action with the server's own reason (`FOREIGN KEY constraint
+/// failed`, `no such table: dual`, …). The UI shows only the message, never
+/// the source, so a bare "failed to insert the row" leaves the user guessing.
+pub(crate) fn failed(what: &str, e: sqlx::Error) -> crate::core::error::DbError {
     let detail = match e.as_database_error() {
         Some(db) => db.message().to_string(),
         None => e.to_string(),
     };
-    crate::core::error::DbError::with_source(format!("query failed: {detail}"), e)
+    crate::core::error::DbError::with_source(format!("{what}: {detail}"), e)
+}
+
+/// [`failed`] for a statement the user wrote.
+pub(crate) fn query_error(e: sqlx::Error) -> crate::core::error::DbError {
+    failed("query failed", e)
 }
 
 /// Run a block of one or more statements (the query editor's selection,

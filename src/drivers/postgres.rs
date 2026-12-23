@@ -40,7 +40,7 @@ use crate::core::model::{
     QueryPage, Relation, RowQuery, SchemaMeta, SqlDialect, TableMeta, TableRef, Value,
 };
 use crate::core::session::{CancelToken, DbSession, cancellable};
-use crate::drivers::util::{bind_cell, dyn_cell, run_script, tx_rolled_back};
+use crate::drivers::util::{bind_cell, dyn_cell, failed, run_script, tx_rolled_back};
 
 pub struct PostgresSession {
     opts: PgConnectOptions,
@@ -554,7 +554,7 @@ impl DbSession for PostgresSession {
         let res = q
             .execute(pool)
             .await
-            .map_err(|e| DbError::with_source("failed to update the row", e))?;
+            .map_err(|e| failed("failed to update the row", e))?;
         Ok(res.rows_affected())
     }
 
@@ -581,7 +581,7 @@ impl DbSession for PostgresSession {
         let res = q
             .execute(pool)
             .await
-            .map_err(|e| DbError::with_source("failed to insert the row", e))?;
+            .map_err(|e| failed("failed to insert the row", e))?;
         Ok(res.rows_affected())
     }
 
@@ -603,7 +603,7 @@ impl DbSession for PostgresSession {
         let res = q
             .execute(pool)
             .await
-            .map_err(|e| DbError::with_source("failed to delete the row", e))?;
+            .map_err(|e| failed("failed to delete the row", e))?;
         Ok(res.rows_affected())
     }
 
@@ -616,7 +616,7 @@ impl DbSession for PostgresSession {
         sqlx::query(&sql)
             .execute(pool)
             .await
-            .map_err(|e| DbError::with_source(format!("failed to drop {}", table.name), e))?;
+            .map_err(|e| failed(&format!("failed to drop {}", table.name), e))?;
         Ok(())
     }
 }

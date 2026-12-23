@@ -1572,7 +1572,6 @@ impl RecordsView {
                             .min_w_0()
                             .text_size(theme::scaled(theme::TEXT_MD))
                             .text_color(p.conn_err)
-                            .truncate()
                             .when_some(editor.error.clone(), |t, e| t.child(e)),
                     )
                     .child(

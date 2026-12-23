@@ -21,7 +21,7 @@ use crate::core::model::{
     QueryPage, Relation, RowQuery, SchemaMeta, SqlDialect, TableMeta, TableRef,
 };
 use crate::core::session::{CancelToken, DbSession, cancellable};
-use crate::drivers::util::{bind_cell, dyn_cell};
+use crate::drivers::util::{bind_cell, dyn_cell, failed};
 
 pub struct SqliteSession {
     opts: SqliteConnectOptions,
@@ -323,7 +323,7 @@ impl DbSession for SqliteSession {
         let res = q
             .execute(pool)
             .await
-            .map_err(|e| DbError::with_source("failed to update the row", e))?;
+            .map_err(|e| failed("failed to update the row", e))?;
         Ok(res.rows_affected())
     }
 
@@ -347,7 +347,7 @@ impl DbSession for SqliteSession {
         let res = q
             .execute(pool)
             .await
-            .map_err(|e| DbError::with_source("failed to insert the row", e))?;
+            .map_err(|e| failed("failed to insert the row", e))?;
         Ok(res.rows_affected())
     }
 
@@ -369,7 +369,7 @@ impl DbSession for SqliteSession {
         let res = q
             .execute(pool)
             .await
-            .map_err(|e| DbError::with_source("failed to delete the row", e))?;
+            .map_err(|e| failed("failed to delete the row", e))?;
         Ok(res.rows_affected())
     }
 
@@ -382,7 +382,7 @@ impl DbSession for SqliteSession {
         sqlx::query(&sql)
             .execute(pool)
             .await
-            .map_err(|e| DbError::with_source(format!("failed to drop {}", table.name), e))?;
+            .map_err(|e| failed(&format!("failed to drop {}", table.name), e))?;
         Ok(())
     }
 }
@@ -543,6 +543,46 @@ mod tests {
             assert_eq!(page.rows[0][0], crate::core::model::Value::Str("Валентин".into()));
             assert_eq!(page.rows[0][1], crate::core::model::Value::Str("[1, 2]".into()));
             assert_eq!(page.rows[0][2], crate::core::model::Value::Int(7));
+        });
+    }
+
+    /// The row editor shows only the message: it must say why.
+    #[test]
+    fn failed_writes_name_the_reason() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        rt.block_on(async {
+            let pool = SqlitePoolOptions::new()
+                .max_connections(1)
+                .connect_with(SqliteConnectOptions::from_str("sqlite::memory:").unwrap())
+                .await
+                .unwrap();
+            for sql in [
+                "CREATE TABLE products (id INTEGER PRIMARY KEY)",
+                "CREATE TABLE reviews (id INTEGER PRIMARY KEY, product INTEGER NOT NULL REFERENCES products (id), \
+                 rating INTEGER CHECK (rating BETWEEN 1 AND 5))",
+                "INSERT INTO products VALUES (1)",
+                "INSERT INTO reviews VALUES (1, 1, 5)",
+            ] {
+                sqlx::query(sql).execute(&pool).await.unwrap();
+            }
+            let s = SqliteSession {
+                opts: SqliteConnectOptions::new(),
+                url: None,
+                pool: OnceCell::new_with(Some(pool)),
+            };
+            let table = |name: &str| TableRef { schema: "main".into(), name: name.into(), kind: NodeKind::Table };
+            let int = |column: &str, v: i64| {
+                CellChange::new(column.to_string(), ColumnKind::Int, crate::core::model::Value::Int(v))
+            };
+
+            let err = s.insert_row(table("reviews"), vec![int("product", 14)]).await.unwrap_err();
+            assert_eq!(err.message(), "failed to insert the row: FOREIGN KEY constraint failed");
+            let err = s.insert_row(table("reviews"), vec![int("product", 1), int("rating", 9)]).await.unwrap_err();
+            assert!(err.message().contains("CHECK constraint failed"), "{}", err.message());
+            let err = s.update_row(table("reviews"), vec![int("id", 1)], vec![int("product", 14)]).await.unwrap_err();
+            assert!(err.message().contains("FOREIGN KEY"), "{}", err.message());
+            let err = s.delete_row(table("products"), vec![int("id", 1)]).await.unwrap_err();
+            assert!(err.message().contains("FOREIGN KEY"), "{}", err.message());
         });
     }
 }
