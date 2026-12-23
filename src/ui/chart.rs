@@ -81,26 +81,30 @@ pub fn chart_element(data: &ChartData, spec: &ChartSpec, key: u64, cx: &App) -> 
                 .tooltip_value(|_, v| short_number(v).into())
                 .into_any_element()
         }
-        ChartKind::Line => {
+        // The kit's LineChart draws a single series (a second `.y()`
+        // replaces the first), so several lines are an AreaChart without
+        // fill; the area tooltip lists every series.
+        ChartKind::Line if data.series.len() == 1 => {
+            // Straight segments: the kit's default natural spline overshoots
+            // the data (above the top tick, below zero) on uneven values.
             let mut chart = LineChart::new(pts)
                 .appear_key(key)
+                .linear()
                 .y_axis(true)
                 .x(|p: &Pt| p.label.clone())
                 .tick_margin(tick_margin)
                 .y_tick_format(fmt)
-                .tooltip_title(|p: &Pt| p.label.clone());
-            for (s, series) in data.series.iter().enumerate() {
-                chart = chart
-                    .y(move |p: &Pt| p.vals[s])
-                    .stroke(colors[s % colors.len()])
-                    .name(series.name.clone());
-            }
+                .tooltip_title(|p: &Pt| p.label.clone())
+                .y(|p: &Pt| p.vals[0])
+                .stroke(colors[0])
+                .name(data.series[0].name.clone());
             if n <= 60 {
                 chart = chart.dot();
             }
             chart.into_any_element()
         }
-        ChartKind::Area => {
+        ChartKind::Line | ChartKind::Area => {
+            let fill = kind == ChartKind::Area;
             let mut chart = AreaChart::new(pts)
                 .appear_key(key)
                 .y_axis(true)
@@ -113,7 +117,9 @@ pub fn chart_element(data: &ChartData, spec: &ChartSpec, key: u64, cx: &App) -> 
                 chart = chart
                     .y(move |p: &Pt| p.vals[s])
                     .stroke(c)
-                    .fill(c.opacity(0.25))
+                    .fill(if fill { c.opacity(0.25) } else { c.opacity(0.) })
+                    // Per series, like stroke / fill (see Line).
+                    .linear()
                     .name(series.name.clone());
             }
             chart.into_any_element()
