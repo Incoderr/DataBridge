@@ -1,0 +1,146 @@
+---
+import Icon from "./Icon.astro";
+import type { Strings } from "../i18n";
+
+const { t, tag } = Astro.props as { t: Strings; tag: string };
+
+const code = [
+    `<b class="kw">SELECT</b> date_trunc(<b class="str">'month'</b>, created_at),`,
+    `       sum(total) <b class="kw">AS</b> revenue`,
+    `<b class="kw">FROM</b> orders`,
+    `<b class="kw">WHERE</b> created_at &gt; <b class="str">'2025-12-31'</b>`,
+    `<b class="kw">GROUP BY</b> <b class="num">1</b> <b class="kw">ORDER BY</b> <b class="num">1</b>;`,
+];
+const revenue = [118, 96, 141, 133, 162, 154, 187, 179, 204, 171, 226, 238];
+const month = new Intl.DateTimeFormat(tag, { month: "short", timeZone: "UTC" });
+---
+
+<section class="wrap sec duo" id="editor">
+    <div class="copy">
+        <h2>{t.editor.title}</h2>
+        {t.editor.text.map((p) => <p>{p}</p>)}
+    </div>
+    <div class="pane editor">
+        <div class="bar">
+            <span class="run"><Icon name="play" />{t.app.run}</span>
+            <span class="done"><Icon name="check-circle" />{t.app.rows}</span>
+        </div>
+        <div class="code">
+            {code.map((l, i) => <div class="line"><i>{i + 1}</i><code set:html={l} /></div>)}
+        </div>
+        <div class="switch">
+            <span><Icon name="table" />{t.app.table}</span>
+            <span class="on"><Icon name="chart" />{t.app.chart}</span>
+        </div>
+        <div class="chart" aria-hidden="true">
+            {
+                revenue.map((v, i) => (
+                    <div class="col">
+                        <div class="value" style={`height: ${Math.round(v * 0.72)}px`} />
+                        <small>{month.format(Date.UTC(2026, i))}</small>
+                    </div>
+                ))
+            }
+        </div>
+    </div>
+</section>
+
+<style>
+    .editor {
+        width: 696px;
+        padding: 16px;
+    }
+    .bar {
+        display: flex;
+        align-items: center;
+        gap: 12px;
+        margin-bottom: 16px;
+    }
+    .code {
+        background: var(--g0);
+        border-radius: 8px;
+        padding: 16px 0;
+        overflow: hidden;
+    }
+    .line {
+        display: flex;
+        gap: 24px;
+        padding: 0 16px;
+        font: 400 14px/28px var(--mono);
+    }
+    .line i {
+        flex: none;
+        width: 12px;
+        color: #77777d;
+    }
+    .switch {
+        display: flex;
+        gap: 4px;
+        padding: 16px 0;
+    }
+    .switch span {
+        display: inline-flex;
+        align-items: center;
+        gap: 8px;
+        height: 36px;
+        padding: 0 12px;
+        border-radius: 8px;
+        color: var(--gm);
+        font-weight: 500;
+    }
+    .switch .on {
+        background: var(--g3);
+        color: var(--gf);
+    }
+    .chart {
+        display: flex;
+        align-items: flex-end;
+        gap: 16px;
+        padding: 0 8px;
+    }
+    .col {
+        display: flex;
+        flex: 1;
+        min-width: 0;
+        flex-direction: column;
+        align-items: center;
+        gap: 8px;
+    }
+    .value {
+        width: 100%;
+        border-radius: 4px 4px 0 0;
+        background: var(--ga);
+    }
+    small {
+        font-size: 12px;
+        line-height: 16px;
+        color: var(--gm);
+        white-space: nowrap;
+    }
+    @media (max-width: 1239px) {
+        .editor {
+            width: 100%;
+        }
+    }
+    @media (max-width: 719px) {
+        .editor {
+            padding: 12px;
+        }
+        .line {
+            gap: 8px;
+            padding: 0 12px;
+            font-size: 12px;
+            line-height: 24px;
+        }
+        .line code {
+            white-space: pre-wrap;
+        }
+        .chart {
+            gap: 7px;
+            padding: 0;
+        }
+        .col:nth-child(even) small {
+            visibility: hidden;
+        }
+    }
+</style>

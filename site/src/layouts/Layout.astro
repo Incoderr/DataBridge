@@ -1,32 +1,44 @@
 ---
 import "../styles/global.css";
+import { locales, localeUrl, type Locale, type Strings } from "../i18n";
 
 interface Props {
-    title?: string;
-    description?: string;
+    locale: Locale;
+    t: Strings;
 }
-const {
-    title = "DataBridge — a fast database explorer",
-    description = "A fast, local-first database explorer for Windows: PostgreSQL, MySQL and SQLite in one window. Open source, no accounts, no telemetry.",
-} = Astro.props;
+const { locale, t } = Astro.props;
+const abs = (l: Locale) => new URL(localeUrl(l), Astro.site).href;
+// Public Sans has no Cyrillic, Chinese or Japanese: those pages use system fonts.
+const publicSans = !["ru", "zh-CN", "ja"].includes(locale.tag);
 ---
 
 <!doctype html>
-<html lang="en">
+<html lang={locale.tag}>
     <head>
         <meta charset="utf-8" />
         <meta name="viewport" content="width=device-width, initial-scale=1" />
-        <meta name="description" content={description} />
-        <link rel="icon" type="image/svg+xml" href={`${import.meta.env.BASE_URL}favicon.svg`} />
-        <link rel="preconnect" href="https://fonts.googleapis.com" />
-        <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-        <link
-            href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap&subset=cyrillic"
-            rel="stylesheet"
-        />
-        <title>{title}</title>
+        <title>{t.meta.title}</title>
+        <meta name="description" content={t.meta.description} />
+        <meta name="theme-color" content="#1a56db" />
+        <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+        <link rel="canonical" href={abs(locale)} />
+        {locales.map((l) => <link rel="alternate" hreflang={l.tag} href={abs(l)} />)}
+        <link rel="alternate" hreflang="x-default" href={abs(locales[0])} />
+        <meta property="og:type" content="website" />
+        <meta property="og:site_name" content="DataBridge" />
+        <meta property="og:title" content={t.meta.title} />
+        <meta property="og:description" content={t.meta.description} />
+        <meta property="og:url" content={abs(locale)} />
+        <meta property="og:locale" content={locale.tag.replace("-", "_")} />
+        {
+            publicSans &&
+                ["Regular", "SemiBold"].map((w) => (
+                    <link rel="preload" as="font" type="font/ttf" href={`/fonts/PublicSans-${w}.ttf`} crossorigin />
+                ))
+        }
     </head>
     <body>
+        <a class="skip" href="#main">{t.skip}</a>
         <slot />
     </body>
 </html>

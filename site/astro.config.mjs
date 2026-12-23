@@ -3,7 +3,7 @@ import { defineConfig } from 'astro/config';
 
 // https://astro.build/config/
 export default defineConfig({
-    // Served from the domain root on Cloudflare Pages (https://<project>.pages.dev/),
-    // so no `base` is needed. The GitHub Pages setup used `site` + `base: '/DataBridge/'`;
-    // re-add both if the site is ever served from a sub-path again.
+    // The public address: canonical and hreflang links need absolute URLs.
+    // The site sits at the domain root, so no `base` is needed.
+    site: 'https://databridge-aop.pages.dev',
 });

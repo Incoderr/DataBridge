@@ -1,0 +1,41 @@
+---
+import type { Strings } from "../i18n";
+
+const { t } = Astro.props as { t: Strings };
+---
+
+<section class="wrap sec">
+    <p>{t.statement.lead}{t.statement.lead.endsWith("。") ? "" : " "}<span>{t.statement.rest}</span></p>
+</section>
+
+<style>
+    p {
+        max-width: 1100px;
+        font-size: 60px;
+        line-height: 68px;
+        font-weight: 600;
+        letter-spacing: -0.03em;
+        color: var(--blue);
+    }
+    span {
+        color: var(--ink);
+    }
+    @media (max-width: 1239px) {
+        p {
+            font-size: 48px;
+            line-height: 56px;
+        }
+    }
+    @media (max-width: 719px) {
+        p {
+            font-size: 36px;
+            line-height: 42px;
+            letter-spacing: -0.025em;
+        }
+    }
+    p:lang(zh),
+    p:lang(ja) {
+        letter-spacing: 0;
+        line-height: 1.35;
+    }
+</style>

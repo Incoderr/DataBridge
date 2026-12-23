@@ -1,0 +1,37 @@
+---
+// One static page per language: `/` is English, the rest are `/ru/`, `/pt-br/`…
+import Layout from "../layouts/Layout.astro";
+import Hero from "../components/Hero.astro";
+import Databases from "../components/Databases.astro";
+import Editor from "../components/Editor.astro";
+import Diagram from "../components/Diagram.astro";
+import Assistant from "../components/Assistant.astro";
+import Statement from "../components/Statement.astro";
+import More from "../components/More.astro";
+import Faq from "../components/Faq.astro";
+import Download from "../components/Download.astro";
+import Footer from "../components/Footer.astro";
+import { locales, stringsFor, type Locale } from "../i18n";
+
+export function getStaticPaths() {
+    return locales.map((locale) => ({ params: { lang: locale.path || undefined }, props: { locale } }));
+}
+
+const { locale } = Astro.props as { locale: Locale };
+const t = stringsFor(locale);
+---
+
+<Layout locale={locale} t={t}>
+    <Hero locale={locale} t={t} />
+    <main id="main">
+        <Databases t={t} />
+        <Editor t={t} tag={locale.tag} />
+        <Diagram t={t} />
+        <Assistant t={t} />
+        <Statement t={t} />
+        <More t={t} />
+        <Faq t={t} />
+    </main>
+    <Download t={t} />
+    <Footer locale={locale} t={t} />
+</Layout>

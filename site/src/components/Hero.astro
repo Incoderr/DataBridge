@@ -1,83 +1,108 @@
 ---
-import Icon from "./Icon.astro";
-import DbPreview from "./DbPreview.astro";
+import Header from "./Header.astro";
+import AppWindow from "./AppWindow.astro";
+import Curve from "./Curve.astro";
+import type { Locale, Strings } from "../i18n";
+import { LATEST } from "../data/links";
+
+interface Props {
+    locale: Locale;
+    t: Strings;
+}
+const { locale, t } = Astro.props;
 ---
 
-<section class="hero">
-    <div class="container hero__grid">
-        <div class="hero__copy">
-            <span class="badge">A desktop client for your databases</span>
-            <h1>
-                Browse your
-                <br />
-                databases
-                <br />
-                <span>without the pain</span>
-            </h1>
-            <p>
-                A fast desktop client for Windows. PostgreSQL, MySQL and
-                SQLite — in one window: open a database, see the data.
-            </p>
-            <div class="hero__cta">
-                <a
-                    href="https://github.com/Incoderr/DataBridge/releases"
-                    class="btn btn--primary"
-                    target="_blank"
-                    rel="noopener"
-                >
-                    Download for free <Icon name="download" size={18} />
-                </a>
-                <a href="#features" class="btn btn--link">
-                    <Icon name="play" size={22} /> Learn more
-                </a>
+<header class="hero">
+    <div class="field"><div class="rim"><Curve color="var(--blue)" /></div></div>
+    <Header locale={locale} t={t} />
+    <div class="wrap lead">
+        <h1>{t.hero.title}</h1>
+        <div class="side">
+            <p>{t.hero.text}</p>
+            <div class="cta">
+                <a class="btn" href={LATEST}>{t.downloadWindows}</a>
+                <a class="alt" href="#download">{t.hero.otherPlatforms}</a>
             </div>
         </div>
-        <div class="hero__visual">
-            <DbPreview />
-        </div>
     </div>
-</section>
+    <div class="wrap shot"><AppWindow t={t} /></div>
+</header>
 
 <style>
     .hero {
-        padding: 40px 0 80px;
-        background: linear-gradient(180deg, #eef4ff 0%, #fff 100%);
+        /* How far the app window hangs below the blue field. */
+        --hang: 254px;
+        position: relative;
+        color: var(--white);
     }
-    .hero__grid {
-        display: grid;
-        grid-template-columns: 1fr 1.05fr;
-        gap: 40px;
-        align-items: center;
+    .field {
+        position: absolute;
+        inset: 0 0 var(--hang);
+        background: var(--blue);
+    }
+    .rim {
+        position: absolute;
+        top: 100%;
+        width: 100%;
+    }
+    .lead {
+        position: relative;
+        display: flex;
+        align-items: flex-end;
+        justify-content: space-between;
+        gap: 26px;
+        padding-block: 64px;
     }
     h1 {
-        font-size: clamp(36px, 4.6vw, 52px);
-        line-height: 1.12;
-        letter-spacing: -0.03em;
-        font-weight: 800;
-        margin: 22px 0 24px;
+        width: 790px;
     }
-    h1 span {
-        color: var(--blue);
+    .side {
+        width: 384px;
     }
-    .hero__copy p {
-        color: #3b4659;
-        font-size: 15px;
-        line-height: 1.8;
-        max-width: 440px;
+    .side p {
+        font-size: 18px;
+        line-height: 28px;
+        color: var(--ice);
+        margin-bottom: 24px;
     }
-    .hero__cta {
+    .cta {
         display: flex;
-        align-items: center;
-        gap: 28px;
-        margin-top: 36px;
         flex-wrap: wrap;
+        align-items: center;
+        gap: 12px 24px;
     }
-    @media (max-width: 960px) {
-        .hero__grid {
-            grid-template-columns: 1fr;
+    .alt {
+        font-weight: 500;
+        white-space: nowrap;
+    }
+    .alt:hover {
+        text-decoration: underline;
+        text-underline-offset: 4px;
+    }
+    .shot {
+        position: relative;
+    }
+    @media (max-width: 1239px) {
+        .lead {
+            flex-direction: column;
+            align-items: stretch;
+            gap: 24px;
+            padding-block: 32px 48px;
         }
+        h1,
+        .side {
+            width: 100%;
+            max-width: 720px;
+        }
+    }
+    @media (max-width: 719px) {
         .hero {
-            padding-bottom: 56px;
+            --hang: 278px;
+        }
+        .cta {
+            flex-direction: column;
+            align-items: flex-start;
+            gap: 16px;
         }
     }
 </style>

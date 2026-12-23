@@ -1,0 +1,102 @@
+---
+import Icon from "./Icon.astro";
+import type { Strings } from "../i18n";
+
+const { t } = Astro.props as { t: Strings };
+---
+
+<section class="wrap sec duo" id="assistant">
+    <div class="copy">
+        <h2>{t.assistant.title}</h2>
+        {t.assistant.text.map((p) => <p>{p}</p>)}
+    </div>
+    <div class="pane chat">
+        <div class="question">{t.assistant.question}</div>
+        <p class="answer">{t.assistant.answer}</p>
+        <div class="sql">
+            <code><b class="kw">SELECT</b> count(*) <b class="kw">FROM</b> sessions;</code>
+            <div class="state"><span class="done"><Icon name="check-circle" />{t.app.executed}</span></div>
+        </div>
+        <div class="sql pending">
+            <code><b class="kw">TRUNCATE</b> sessions;</code>
+            <div class="state">
+                <span class="wait"><Icon name="warning" />{t.app.needsConfirm}</span>
+                <span class="run"><Icon name="play" />{t.app.run}</span>
+            </div>
+        </div>
+    </div>
+</section>
+
+<style>
+    /* Reads text first, shows the chat on the left. */
+    .duo {
+        flex-direction: row-reverse;
+    }
+    .chat {
+        display: flex;
+        flex-direction: column;
+        gap: 16px;
+        width: 600px;
+        padding: 24px;
+        font-size: 16px;
+        line-height: 24px;
+    }
+    .question {
+        align-self: flex-end;
+        padding: 12px 16px;
+        background: var(--g3);
+        border-radius: 12px;
+    }
+    .answer {
+        max-width: 480px;
+        color: #d2d2d6;
+    }
+    .sql {
+        padding: 16px;
+        font-size: 14px;
+        line-height: 20px;
+        background: var(--g0);
+        border: 1px solid var(--gl);
+        border-radius: 12px;
+    }
+    .sql.pending {
+        border-color: #8a6420;
+    }
+    code {
+        display: block;
+        margin-bottom: 12px;
+        font-size: 14px;
+        line-height: 24px;
+    }
+    .state {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+    }
+    .wait {
+        display: inline-flex;
+        align-items: center;
+        gap: 8px;
+        font-weight: 500;
+        color: var(--num);
+    }
+    @media (max-width: 1239px) {
+        .duo {
+            flex-direction: column;
+        }
+        .chat {
+            width: 100%;
+        }
+    }
+    @media (max-width: 719px) {
+        .chat {
+            padding: 16px;
+        }
+        code {
+            font-size: 13px;
+            white-space: pre-wrap;
+        }
+    }
+</style>

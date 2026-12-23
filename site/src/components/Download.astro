@@ -1,0 +1,131 @@
+---
+import Curve from "./Curve.astro";
+import Icon from "./Icon.astro";
+import type { Strings } from "../i18n";
+import { LATEST } from "../data/links";
+
+const { t } = Astro.props as { t: Strings };
+const { arch, files } = t.download;
+const builds = [
+    ["Windows", "x64", files.windows],
+    ["Windows", "arm64", files.windows],
+    ["macOS", arch.mac, files.mac],
+    ["Linux", arch.linux, files.linux],
+];
+---
+
+<section class="download" id="download">
+    <Curve color="var(--white)" />
+    <div class="wrap in">
+        <div class="text">
+            <h2>{t.download.title}</h2>
+            <p>{t.download.text}</p>
+            <a class="btn" href={LATEST}>{t.downloadWindows}</a>
+        </div>
+        <div class="files">
+            {
+                builds.map(([os, cpu, formats]) => (
+                    <a href={LATEST}>
+                        <span class="os">{os}</span>
+                        <span class="cpu">{cpu}</span>
+                        <span class="formats">{formats}</span>
+                        <Icon name="arrow-down" size={20} />
+                    </a>
+                ))
+            }
+        </div>
+    </div>
+</section>
+
+<style>
+    .download {
+        position: relative;
+        background: var(--blue);
+        color: var(--white);
+    }
+    .in {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        padding-block: 208px 112px;
+    }
+    .text {
+        width: 440px;
+    }
+    h2 {
+        margin-bottom: 16px;
+    }
+    p {
+        margin-bottom: 32px;
+        font-size: 18px;
+        line-height: 28px;
+        color: var(--ice);
+    }
+    .files {
+        width: 660px;
+        padding: 8px 24px;
+        background: var(--white);
+        color: var(--ink);
+        border-radius: 16px;
+    }
+    .files a {
+        display: flex;
+        align-items: center;
+        gap: 16px;
+        min-height: 72px;
+        padding: 12px 0;
+        border-bottom: 1px solid var(--line);
+    }
+    .files a:last-child {
+        border-bottom: 0;
+    }
+    .files a:hover .os,
+    .files :global(svg) {
+        color: var(--blue);
+    }
+    .os {
+        width: 92px;
+        font-weight: 600;
+    }
+    .cpu {
+        width: 196px;
+    }
+    .formats {
+        flex: 1;
+        font-size: 14px;
+        line-height: 20px;
+        color: var(--body);
+    }
+    @media (max-width: 1239px) {
+        .in {
+            flex-direction: column;
+            align-items: stretch;
+            gap: 40px;
+            padding-block: 128px 64px;
+        }
+        .text,
+        .files {
+            width: 100%;
+        }
+    }
+    @media (max-width: 719px) {
+        .in {
+            padding-top: 96px;
+        }
+        .files {
+            padding: 4px 20px;
+        }
+        .files a {
+            gap: 12px;
+        }
+        .os {
+            width: 80px;
+        }
+        .cpu {
+            flex: 1;
+        }
+        .formats {
+            display: none;
+        }
+    }
+</style>

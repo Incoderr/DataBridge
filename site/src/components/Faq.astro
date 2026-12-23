@@ -1,0 +1,42 @@
+---
+import type { Strings } from "../i18n";
+
+const { t } = Astro.props as { t: Strings };
+---
+
+<section class="wrap sec split faq" id="faq">
+    <h2>{t.faq.title}</h2>
+    <div>
+        {t.faq.items.map((i) => <div class="item"><h3>{i.q}</h3><p>{i.a}</p></div>)}
+    </div>
+</section>
+
+<style>
+    .faq {
+        padding-bottom: 128px;
+    }
+    .item {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 48px;
+        padding: 24px 0;
+        border-top: 1px solid var(--line);
+    }
+    h3 {
+        line-height: 24px;
+    }
+    p {
+        color: var(--body);
+    }
+    @media (max-width: 1239px) {
+        .faq {
+            padding-bottom: 80px;
+        }
+    }
+    @media (max-width: 719px) {
+        .item {
+            grid-template-columns: 1fr;
+            gap: 8px;
+        }
+    }
+</style>

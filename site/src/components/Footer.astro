@@ -1,84 +1,105 @@
 ---
-import Logo from "./Logo.astro";
-import Icon from "./Icon.astro";
+import Curve from "./Curve.astro";
+import Mark from "./Mark.astro";
+import { locales, localeUrl, type Locale, type Strings } from "../i18n";
+import { ISSUES, RELEASES, REPO } from "../data/links";
 
-const repo = "https://github.com/Incoderr/DataBridge";
-const nav = [
-    { label: "Features", href: "#features" },
-    { label: "Who it's for", href: "#how" },
-    { label: "Roadmap", href: "#roadmap" },
-    { label: "Download", href: "#download" },
-    { label: "GitHub", href: repo },
-];
-const year = new Date().getFullYear();
+interface Props {
+    locale: Locale;
+    t: Strings;
+}
+const { locale, t } = Astro.props;
 ---
 
-<footer class="footer" id="faq">
-    <div class="container">
-        <div class="footer__row">
-            <Logo />
-            <nav aria-label="Footer navigation">
-                {nav.map((i) => (
-                    <a href={i.href} target={i.href.startsWith("http") ? "_blank" : undefined} rel="noopener">
-                        {i.label}
-                    </a>
-                ))}
-            </nav>
-            <div class="social">
-                <a href={repo} aria-label="GitHub" target="_blank" rel="noopener">
-                    <Icon name="github" size={20} />
-                </a>
-            </div>
-        </div>
-        <div class="footer__bottom">
-            <span>© {year} DataBridge. Open source.</span>
-            <span class="legal">
-                <a href={`${repo}/releases`} target="_blank" rel="noopener">Releases</a>
-                <a href={`${repo}/issues`} target="_blank" rel="noopener">Issues</a>
-                <a href={repo} target="_blank" rel="noopener">Source</a>
-            </span>
-        </div>
+<footer>
+    <div class="tier">
+        <Curve color="var(--blue)" />
+        <svg class="arch" viewBox="0 0 560 282" aria-hidden="true">
+            <path d="M0 280A280 280 0 0 1 560 280V282H0Z" />
+        </svg>
+        <div class="brand"><Mark size={40} /><span>DataBridge</span></div>
+    </div>
+    <div class="wrap base">
+        <nav aria-label={t.language}>
+            {
+                locales.map((l) => (
+                    <a href={localeUrl(l)} lang={l.tag} hreflang={l.tag} aria-current={l === locale ? "page" : undefined}>{l.name}</a>
+                ))
+            }
+        </nav>
+        <nav aria-label={t.footer.label}>
+            <a href={REPO}>{t.footer.source}</a>
+            <a href={RELEASES}>{t.footer.releases}</a>
+            <a href={ISSUES}>{t.footer.issue}</a>
+        </nav>
     </div>
 </footer>
 
 <style>
-    .footer {
-        padding: 24px 0 20px;
+    .tier {
+        position: relative;
+        height: 440px;
+        background: var(--deep);
+        overflow: hidden;
     }
-    .footer__row {
+    .arch {
+        position: absolute;
+        left: 50%;
+        bottom: -2px;
+        width: 560px;
+        transform: translateX(-50%);
+        fill: var(--white);
+    }
+    .brand {
+        position: absolute;
+        inset: auto 0 56px;
+        justify-content: center;
+        color: var(--ink);
+        font-size: 24px;
+        line-height: 32px;
+    }
+    .base {
         display: flex;
-        align-items: center;
         justify-content: space-between;
+        align-items: center;
         gap: 24px;
-        flex-wrap: wrap;
-        padding-bottom: 20px;
-        border-bottom: 1px solid var(--line);
+        min-height: 88px;
+        font-size: 14px;
+        line-height: 20px;
+        color: var(--body);
     }
     nav {
         display: flex;
-        gap: 32px;
-        font-size: 12px;
         flex-wrap: wrap;
+        gap: 0 24px;
+    }
+    nav a {
+        padding: 8px 0;
+        white-space: nowrap;
     }
     nav a:hover,
-    .legal a:hover {
+    nav a[aria-current] {
         color: var(--blue);
     }
-    .social {
-        display: flex;
-        gap: 22px;
+    @media (max-width: 1239px) {
+        .base {
+            flex-direction: column;
+            align-items: flex-start;
+            gap: 12px;
+            padding-block: 24px;
+        }
     }
-    .footer__bottom {
-        display: flex;
-        justify-content: space-between;
-        gap: 16px;
-        flex-wrap: wrap;
-        padding-top: 16px;
-        font-size: 11px;
-        color: var(--muted);
-    }
-    .legal {
-        display: flex;
-        gap: 28px;
+    @media (max-width: 719px) {
+        .tier {
+            height: 260px;
+        }
+        .arch {
+            width: 300px;
+        }
+        .brand {
+            bottom: 24px;
+            font-size: 20px;
+            line-height: 28px;
+        }
     }
 </style>

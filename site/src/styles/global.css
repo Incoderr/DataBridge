@@ -1,156 +1,326 @@
-:root {
-    --blue: #1560f0;
-    --blue-dark: #0f4cc4;
-    --blue-soft: #eaf1ff;
-    --navy: #0f1a2e;
-    --text: #0f1a2e;
-    --muted: #5b6678;
-    --line: #e4e9f2;
-    --radius: 10px;
-    --container: 1200px;
-    font-family:
-        "Inter",
-        system-ui,
-        -apple-system,
-        "Segoe UI",
-        sans-serif;
+@font-face {
+    font-family: "Public Sans";
+    font-weight: 400;
+    font-display: swap;
+    src: url(/fonts/PublicSans-Regular.ttf);
+}
+@font-face {
+    font-family: "Public Sans";
+    font-weight: 500;
+    font-display: swap;
+    src: url(/fonts/PublicSans-Medium.ttf);
+}
+@font-face {
+    font-family: "Public Sans";
+    font-weight: 600;
+    font-display: swap;
+    src: url(/fonts/PublicSans-SemiBold.ttf);
+}
+@font-face {
+    font-family: "JetBrains Mono";
+    font-display: swap;
+    src: url(/fonts/JetBrainsMono-Regular.ttf);
 }
 
-*,
-*::before,
-*::after {
+:root {
+    /* The logo's three tiers, and tints of them */
+    --sky: #3d8bff;
+    --blue: #1a56db;
+    --deep: #1241a8;
+    --ice: #dce8ff;
+    --mist: #edf3ff;
+    --ink: #0b1533;
+    --body: #465270;
+    --line: #d9e2f2;
+    --white: #fff;
+
+    /* The app's Graphite theme, for the mock-ups */
+    --g0: #0d0d0e;
+    --g1: #151516;
+    --g2: #1c1c1e;
+    --g3: #242427;
+    --gl: #2a2a2e;
+    --gf: #ededef;
+    --gm: #a0a0a6;
+    --ga: #4c8dff;
+    --sel: #1b2638;
+    --ok: #3dd68c;
+    --num: #f5b84a;
+    --str: #e6a86a;
+    --kw: #4fb6ff;
+
+    --sans: "Public Sans", system-ui, sans-serif;
+    --mono: "JetBrains Mono", ui-monospace, monospace;
+    --ease: cubic-bezier(0.22, 1, 0.36, 1);
+    --curve: clamp(32px, 6.667vw, 96px);
+}
+/* Public Sans is Latin only. One system face for the whole page beats
+   Latin words in one font and the text around them in another. */
+:root:lang(ru) {
+    --sans: system-ui, "Segoe UI", Roboto, sans-serif;
+}
+:root:lang(zh) {
+    --sans: "PingFang SC", "Microsoft YaHei", "Noto Sans SC", system-ui, sans-serif;
+}
+:root:lang(ja) {
+    --sans: "Hiragino Sans", "Noto Sans JP", Meiryo, system-ui, sans-serif;
+}
+
+* {
     box-sizing: border-box;
+    margin: 0;
+    padding: 0;
 }
 html {
     scroll-behavior: smooth;
 }
 body {
-    margin: 0;
-    color: var(--text);
-    background: #fff;
-    line-height: 1.55;
+    font: 400 16px/24px var(--sans);
+    color: var(--ink);
+    background: var(--white);
     -webkit-font-smoothing: antialiased;
-}
-h1,
-h2,
-h3,
-p {
-    margin: 0;
 }
 a {
     color: inherit;
     text-decoration: none;
 }
-ul {
-    list-style: none;
-    margin: 0;
-    padding: 0;
+b,
+em,
+i {
+    font-weight: inherit;
+    font-style: normal;
+}
+svg {
+    display: block;
+    flex: none;
+}
+code {
+    font-family: var(--mono);
+    white-space: pre;
 }
 :focus-visible {
-    outline: 2px solid var(--blue);
+    outline: 3px solid var(--sky);
     outline-offset: 3px;
-    border-radius: 6px;
+    border-radius: 4px;
+}
+header :focus-visible,
+#download .btn:focus-visible {
+    outline-color: var(--white);
+}
+
+h1,
+h2,
+h3 {
+    font-weight: 600;
+    overflow-wrap: break-word;
+}
+h1,
+h2 {
+    text-wrap: balance;
+}
+p {
+    text-wrap: pretty;
+}
+p:lang(ja) {
+    word-break: auto-phrase;
+}
+h1 {
+    font-size: 72px;
+    line-height: 1;
+    letter-spacing: -0.036em;
+}
+h2 {
+    font-size: 48px;
+    line-height: 52px;
+    letter-spacing: -0.029em;
+}
+h3 {
+    font-size: 18px;
+    line-height: 28px;
+}
+:is(h1, h2):lang(zh),
+:is(h1, h2):lang(ja) {
+    letter-spacing: 0;
+    line-height: 1.25;
+}
+/* Full-width characters read a size larger than Latin ones. */
+h1:lang(zh),
+h1:lang(ja) {
+    font-size: clamp(34px, 7vw, 58px);
+}
+/* Break Chinese headings at punctuation, Japanese text between phrases. */
+:is(h1, h2):lang(zh) {
+    word-break: keep-all;
+}
+:is(h1, h2, h3):lang(ja) {
+    word-break: auto-phrase;
+}
+
+/* Layout */
+.wrap {
+    width: min(1200px, 100% - 40px);
+    margin-inline: auto;
+}
+.sec {
+    padding-top: 128px;
+}
+.duo {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+}
+.duo .copy {
+    width: 420px;
+}
+.copy h2 {
+    margin-bottom: 24px;
+}
+.copy p {
+    font-size: 18px;
+    line-height: 28px;
+    color: var(--body);
+}
+.copy p + p {
+    margin-top: 16px;
+}
+/* A small heading on the left, 900px of content on the right */
+.split {
+    display: grid;
+    grid-template-columns: 276px 1fr;
+    gap: 24px;
+}
+.split h2 {
+    font-size: 36px;
+    line-height: 40px;
+    letter-spacing: -0.025em;
+}
+
+/* Shared pieces */
+.brand {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    font-size: 20px;
+    line-height: 28px;
+    font-weight: 600;
+    letter-spacing: -0.01em;
+}
+.btn {
+    display: inline-flex;
+    align-items: center;
+    height: 48px;
+    padding: 0 24px;
+    border-radius: 12px;
+    font-weight: 600;
+    white-space: nowrap;
+    background: var(--white);
+    color: var(--deep);
+    transition:
+        transform 0.5s var(--ease),
+        background 0.3s var(--ease);
+}
+.btn:hover {
+    background: var(--ice);
+}
+.btn:active {
+    transform: scale(0.98);
+}
+.skip,
+.sr {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+}
+.skip:focus {
+    z-index: 3;
+    left: 16px;
+    top: 16px;
+    width: auto;
+    height: auto;
+    padding: 12px 16px;
+    clip-path: none;
+    border-radius: 8px;
+    background: var(--white);
+    color: var(--deep);
+}
+
+/* App mock-ups */
+.pane {
+    background: var(--g1);
+    border-radius: 16px;
+    color: var(--gf);
+    font-size: 14px;
+    line-height: 20px;
+    font-variant-ligatures: none;
+}
+.pane .run {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    height: 36px;
+    padding: 0 12px;
+    border-radius: 8px;
+    background: #2f6fe6;
+    color: var(--white);
+    font-weight: 600;
+}
+.pane .done {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    color: var(--ok);
+    font-weight: 500;
+}
+.pane .kw {
+    color: var(--kw);
+}
+.pane .str {
+    color: var(--str);
+}
+.pane .num {
+    color: var(--num);
+}
+
+@media (max-width: 1239px) {
+    h1 {
+        font-size: 60px;
+    }
+    h2 {
+        font-size: 36px;
+        line-height: 40px;
+        letter-spacing: -0.025em;
+    }
+    .sec {
+        padding-top: 80px;
+    }
+    .duo {
+        flex-direction: column;
+        align-items: stretch;
+        gap: 32px;
+    }
+    .duo .copy {
+        width: 100%;
+        max-width: 640px;
+    }
+    .split {
+        grid-template-columns: 1fr;
+        gap: 32px;
+    }
+}
+@media (max-width: 719px) {
+    h1 {
+        font-size: 48px;
+        letter-spacing: -0.033em;
+    }
 }
 @media (prefers-reduced-motion: reduce) {
     html {
         scroll-behavior: auto;
     }
-}
-
-.container {
-    width: min(var(--container), 100% - 48px);
-    margin-inline: auto;
-}
-section[id] {
-    scroll-margin-top: 80px;
-}
-
-.badge {
-    display: inline-block;
-    padding: 4px 12px;
-    border-radius: 999px;
-    background: var(--blue-soft);
-    color: var(--blue);
-    font-size: 13px;
-    font-weight: 500;
-}
-.badge--dark {
-    background: rgba(255, 255, 255, 0.08);
-    color: #8db4ff;
-}
-
-.btn {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    gap: 10px;
-    height: 48px;
-    padding: 0 24px;
-    border-radius: var(--radius);
-    font-family: inherit;
-    font-size: 15px;
-    font-weight: 500;
-    line-height: 1;
-    cursor: pointer;
-    border: 1px solid transparent;
-    transition:
-        background 0.15s,
-        border-color 0.15s,
-        color 0.15s;
-}
-.btn--sm {
-    height: 40px;
-    padding: 0 18px;
-    font-size: 14px;
-}
-.btn--primary {
-    background: var(--blue);
-    color: #fff;
-    box-shadow: 0 6px 16px -6px rgba(21, 96, 240, 0.6);
-}
-.btn--primary:hover {
-    background: var(--blue-dark);
-}
-.btn--outline {
-    background: #fff;
-    border-color: #cfd6e4;
-    color: var(--text);
-}
-.btn--outline:hover {
-    border-color: var(--blue);
-    color: var(--blue);
-}
-.btn--ghost-dark {
-    background: transparent;
-    border-color: var(--blue);
-    color: #fff;
-}
-.btn--ghost-dark:hover {
-    background: rgba(21, 96, 240, 0.2);
-}
-.btn--link {
-    height: auto;
-    padding: 0;
-    background: none;
-    color: var(--text);
-    font-size: 14px;
-}
-.btn--link:hover {
-    color: var(--blue);
-}
-
-.section-head {
-    text-align: center;
-    max-width: 720px;
-    margin-inline: auto;
-}
-.section-head h2 {
-    font-size: clamp(28px, 3.4vw, 38px);
-    line-height: 1.2;
-    letter-spacing: -0.02em;
-    margin: 18px 0 16px;
-}
-.section-head p {
-    color: var(--muted);
-    font-size: 17px;
+    * {
+        transition: none !important;
+    }
 }

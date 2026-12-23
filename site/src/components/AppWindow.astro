@@ -1,0 +1,339 @@
+---
+// The app's table view in the Graphite theme. Demo data.
+import Icon from "./Icon.astro";
+import Mark from "./Mark.astro";
+import type { Strings } from "../i18n";
+
+const { t } = Astro.props as { t: Strings };
+
+const tree = [
+    ["schema", "public", "4"],
+    ["table", "users", "24,812"],
+    ["table", "orders", "158,204"],
+    ["table", "products", "3,410"],
+    ["table", "sessions", "9,221"],
+    ["view", "user_summary", "8,142"],
+    ["function", "calculate_tax", ""],
+    ["schema", "auth", "2"],
+    ["table", "credentials", "24,812"],
+    ["table", "audit_log", "312,045"],
+];
+const columns = [
+    ["id", "int8", "num"],
+    ["email", "varchar(255)", "str"],
+    ["name", "varchar(120)", "str"],
+    ["active", "boolean", "bool"],
+    ["created_at", "timestamptz", "date"],
+];
+const rows = [
+    ["1", "alex0@example.com", "Guido van Rossum", "true", "2026-03-31 14:59:39"],
+    ["2", "grace1@example.com", "Niklaus Wirth", "true", "2026-02-04 21:08:28"],
+    ["3", "kai2@example.com", "Barbara Liskov", "true", "2026-03-19 12:58:55"],
+    ["4", "maria3@example.com", "Grace Hopper", "false", "2026-05-17 16:03:07"],
+    ["5", "guido4@example.com", "Margaret Hamilton", "true", "2026-10-19 13:10:14"],
+    ["6", "guido5@example.com", "Ada Lovelace", "true", "2026-03-30 16:47:10"],
+    ["7", "edsger6@example.com", "Alan Turing", "true", "2026-10-16 13:17:11"],
+    ["8", "edsger7@example.com", "Ken Thompson", "false", "2026-11-06 15:25:38"],
+    ["9", "alex8@example.com", "Donald Knuth", "true", "2026-07-02 11:29:07"],
+    ["10", "linus9@example.com", "Frances Allen", "true", "2026-08-14 19:43:45"],
+];
+const tools = ["refresh", "insert", "pencil", "trash", "table", "chart", "filter", "export"];
+---
+
+<div class="app" role="img" aria-label={t.app.alt}>
+    <div class="bar"><Mark size={16} /><span>DataBridge</span></div>
+    <div class="body">
+        <div class="rail">
+            {["database", "sparkle", "history", "refresh"].map((n, i) => (
+                <span class:list={["rail-btn", { on: i === 0 }]}><Icon name={n} size={20} /></span>
+            ))}
+        </div>
+        <div class="tree">
+            <div class="tree-head"><strong>production_postgres</strong><small>acme_core</small></div>
+            <div class="search"><Icon name="search" /><span>{t.app.search}</span></div>
+            {
+                tree.map(([kind, name, count]) => (
+                    <div class:list={["node", kind, { on: name === "users" }]}>
+                        <Icon name={kind === "schema" ? "database" : kind} />
+                        <span class="node-name">{name}</span>
+                        <span class="count">{count}</span>
+                    </div>
+                ))
+            }
+        </div>
+        <div class="work">
+            <div class="tabs"><span class="tab on">users</span><span class="tab">console</span></div>
+            <div class="tools">
+                {tools.map((n) => <span class:list={["tool", { on: n === "table" }]}><Icon name={n} /></span>)}
+            </div>
+            <div class="grid">
+                <div class="row head">
+                    {columns.map(([name, type, kind]) => <div class="cell"><span>{name}</span><em class={kind}>{type}</em></div>)}
+                </div>
+                {
+                    rows.map((r, y) => (
+                        <div class:list={["row", { on: y === 3 }]}>
+                            {r.map((v, i) => <div class:list={["cell", v === "false" ? "off" : columns[i][2]]}>{v}</div>)}
+                        </div>
+                    ))
+                }
+            </div>
+            <div class="pager">
+                <span>{t.app.range}</span><Icon name="chevron-left" /><span class="page">{t.app.page}</span><Icon name="chevron-right" />
+            </div>
+        </div>
+    </div>
+</div>
+
+<style>
+    .app {
+        background: var(--g0);
+        border: 1px solid var(--gl);
+        border-radius: 16px;
+        overflow: hidden;
+        color: var(--gf);
+        font-size: 14px;
+        line-height: 20px;
+        font-variant-ligatures: none;
+        box-shadow: 0 32px 64px -16px rgba(11, 21, 51, 0.45);
+    }
+    .bar {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        height: 36px;
+        padding: 0 16px;
+        font-size: 12px;
+        line-height: 16px;
+        color: var(--gm);
+    }
+    .body {
+        display: flex;
+        gap: 8px;
+        padding: 0 8px 8px;
+    }
+    .rail {
+        display: flex;
+        flex-direction: column;
+        gap: 4px;
+        width: 40px;
+    }
+    .rail-btn,
+    .tool {
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        color: var(--gm);
+    }
+    .rail-btn {
+        height: 40px;
+        border-radius: 12px;
+    }
+    .rail-btn.on {
+        background: var(--sel);
+        color: #7faeff;
+    }
+    .tree {
+        flex: none;
+        width: 264px;
+        background: var(--g1);
+        border-radius: 12px;
+        padding: 16px 8px 8px;
+    }
+    .tree-head {
+        padding: 0 8px 12px;
+    }
+    .tree-head strong,
+    .tree-head small {
+        display: block;
+    }
+    .tree-head strong {
+        font-weight: 600;
+    }
+    small,
+    .count {
+        font-size: 12px;
+        line-height: 16px;
+        font-weight: 400;
+        color: var(--gm);
+    }
+    .search {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        height: 36px;
+        padding: 0 12px;
+        border-radius: 8px;
+        background: var(--g2);
+        color: var(--gm);
+        margin-bottom: 8px;
+    }
+    .node {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        height: 36px;
+        padding: 0 8px 0 24px;
+        border-radius: 8px;
+    }
+    .node.schema {
+        padding-left: 8px;
+        font-weight: 600;
+    }
+    .node.on {
+        background: var(--sel);
+        color: #cfe0ff;
+    }
+    .node-name {
+        flex: 1;
+    }
+    .node :global(svg) {
+        color: var(--ga);
+    }
+    .node.schema :global(svg) {
+        color: var(--gm);
+    }
+    .node.view :global(svg) {
+        color: var(--ok);
+    }
+    .node.function :global(svg) {
+        color: #ff9f43;
+    }
+    .work {
+        position: relative;
+        flex: 1;
+        min-width: 0;
+        background: var(--g1);
+        border-radius: 12px;
+        overflow: hidden;
+    }
+    .tabs {
+        display: flex;
+        gap: 4px;
+        padding: 8px 8px 0;
+    }
+    .tab {
+        padding: 6px 12px;
+        border-radius: 8px;
+        color: var(--gm);
+    }
+    .tools {
+        display: flex;
+        gap: 4px;
+        padding: 8px;
+    }
+    .tool {
+        width: 32px;
+        height: 32px;
+        border-radius: 8px;
+    }
+    .tab.on,
+    .tool.on {
+        background: var(--g3);
+        color: var(--gf);
+    }
+    .row {
+        display: flex;
+        height: 40px;
+        border-bottom: 1px solid #1f1f22;
+        background: var(--g0);
+    }
+    .row.head {
+        background: var(--g2);
+    }
+    .row.on {
+        background: var(--sel);
+    }
+    .cell {
+        display: flex;
+        flex: none;
+        align-items: center;
+        gap: 8px;
+        padding: 0 12px;
+        font: 400 13px/20px var(--mono);
+        white-space: nowrap;
+        overflow: hidden;
+    }
+    .cell em {
+        font-size: 12px;
+    }
+    .cell:nth-child(1) {
+        width: 104px;
+    }
+    .cell:nth-child(2) {
+        width: 232px;
+    }
+    .cell:nth-child(3) {
+        width: 208px;
+    }
+    .cell:nth-child(4) {
+        width: 136px;
+    }
+    .cell:nth-child(5) {
+        flex: 1 0 183px;
+    }
+    .num {
+        color: var(--num);
+    }
+    .str {
+        color: var(--str);
+    }
+    .bool {
+        color: var(--ok);
+    }
+    .off {
+        color: #ff7373;
+    }
+    .date {
+        color: var(--gm);
+    }
+    .pager {
+        position: absolute;
+        left: 50%;
+        bottom: 16px;
+        transform: translateX(-50%);
+        display: flex;
+        align-items: center;
+        gap: 12px;
+        height: 40px;
+        padding: 0 16px;
+        border-radius: 12px;
+        background: var(--g3);
+        font-weight: 500;
+        white-space: nowrap;
+        box-shadow: 0 8px 24px rgba(0, 0, 0, 0.5);
+    }
+    .page,
+    .pager :global(svg) {
+        color: var(--gm);
+    }
+    @media (max-width: 1239px) {
+        .rail,
+        .tree {
+            display: none;
+        }
+    }
+    @media (max-width: 719px) {
+        .cell:nth-child(1),
+        .cell:nth-child(4),
+        .cell:nth-child(5),
+        .cell em,
+        .row:nth-child(n + 9),
+        .tool:nth-child(n + 8) {
+            display: none;
+        }
+        .cell:nth-child(2),
+        .cell:nth-child(3) {
+            flex: 1 0 156px;
+            width: auto;
+        }
+        .cell:nth-child(2) {
+            flex-basis: 176px;
+        }
+        .pager {
+            bottom: 12px;
+            gap: 8px;
+            padding: 0 12px;
+        }
+    }
+</style>

@@ -1,0 +1,249 @@
+---
+// The app's schema diagram (src/ui/diagram.rs): dark cards, right-angled lines
+// from a foreign key (dot) to the column it references (arrow), one color per
+// referenced column, lines to the same column joined into one trunk.
+import Icon from "./Icon.astro";
+import type { Strings } from "../i18n";
+
+const { t } = Astro.props as { t: Strings };
+
+type Point = [number, number];
+const HEADER = 34;
+const ROW = 26;
+const HEIGHT = 412;
+
+/** `side`: 0 = referenced tables on the left, 1 = tables pointing at them. */
+const tables = [
+    { name: "users", side: 0, y: 32, columns: [["id", "int8", "PK"], ["email", "varchar"], ["name", "varchar"], ["created_at", "timestamptz"]] },
+    { name: "products", side: 0, y: 252, columns: [["id", "int8", "PK"], ["title", "varchar"], ["price", "numeric"]] },
+    { name: "orders", side: 1, y: 32, columns: [["id", "int8", "PK"], ["user_id", "int8", "FK"], ["product_id", "int8", "FK"], ["total", "numeric"], ["created_at", "timestamptz"]] },
+    { name: "reviews", side: 1, y: 242, columns: [["id", "int8", "PK"], ["user_id", "int8", "FK"], ["product_id", "int8", "FK"], ["rating", "int4"]] },
+];
+/** Each referenced column, its line color, and how far left of the right-hand cards its trunk runs. */
+const nets = [
+    { to: "users", from: "user_id", color: "var(--ga)", lane: 40 },
+    { to: "products", from: "product_id", color: "var(--ok)", lane: 66 },
+];
+const kinds: Record<string, string> = { int8: "num", int4: "num", numeric: "num", varchar: "str", timestamptz: "date" };
+
+const rowY = (table: (typeof tables)[number], column: string) =>
+    table.y + 1 + HEADER + ROW * (table.columns.findIndex((c) => c[0] === column) + 0.5);
+
+/** Straight pieces with rounded corners, as `stroke_line` in the app. */
+function line(points: Point[]) {
+    let d = `M${points[0]}`;
+    for (let i = 1; i < points.length - 1; i++) {
+        const corner = points[i];
+        const reach = (p: Point) => Math.abs(p[0] - corner[0]) + Math.abs(p[1] - corner[1]);
+        const [a, c] = [points[i - 1], points[i + 1]];
+        const r = Math.min(8, reach(a) / 2, reach(c) / 2);
+        const towards = (p: Point) => [0, 1].map((k) => corner[k] + ((p[k] - corner[k]) * r) / reach(p));
+        d += `L${towards(a)}Q${corner} ${towards(c)}`;
+    }
+    return `${d}L${points.at(-1)}`;
+}
+
+/** The phone gets narrower cards without the types, so the names stay readable. */
+const views = [
+    { name: "wide", card: 230, gap: 106, margin: 32 },
+    { name: "compact", card: 132, gap: 84, margin: 10 },
+].map((v) => {
+    const left = v.margin + v.card;
+    const right = left + v.gap;
+    return {
+        ...v,
+        width: right + v.card + v.margin,
+        x: [v.margin, right],
+        nets: nets.map((net) => {
+            const end = rowY(tables.find((table) => table.name === net.to)!, "id");
+            const starts = tables.filter((table) => table.side === 1).map((table) => rowY(table, net.from));
+            const lane = right - net.lane;
+            return {
+                color: net.color,
+                arrow: `M${left} ${end}l8 -4.5v9Z`,
+                dots: starts.map((y) => ({ x: right, y })),
+                lines: starts.map((y) => line([[right, y], [lane, y], [lane, end], [left + 4, end]])),
+            };
+        }),
+    };
+});
+---
+
+<section class="wrap sec">
+    <div class="map">
+        <div class="copy">
+            <h2>{t.diagram.title}</h2>
+            <p>{t.diagram.text}</p>
+        </div>
+        <div class="canvas" aria-hidden="true">
+            {
+                views.map((v) => (
+                    <div class:list={["view", v.name]} style={`width: ${v.width}px; height: ${HEIGHT}px`}>
+                        {tables.map((table) => (
+                            <div class="table" style={`left: ${v.x[table.side]}px; top: ${table.y}px; width: ${v.card}px`}>
+                                <div class="name"><Icon name="table" size={14} />{table.name}</div>
+                                {table.columns.map(([column, type, key]) => (
+                                    <div class="column">
+                                        <span>{column}</span>
+                                        {key && <b class={key.toLowerCase()}>{key}</b>}
+                                        <em class={kinds[type]}>{type}</em>
+                                    </div>
+                                ))}
+                            </div>
+                        ))}
+                        <svg width={v.width} height={HEIGHT} viewBox={`0 0 ${v.width} ${HEIGHT}`}>
+                            {v.nets.map((net) => (
+                                <g style={`color: ${net.color}`}>
+                                    {net.lines.map((d) => <path class="line" d={d} />)}
+                                    <path class="end" d={net.arrow} />
+                                    {net.dots.map((p) => <circle class="end" cx={p.x} cy={p.y} r="3" />)}
+                                </g>
+                            ))}
+                        </svg>
+                    </div>
+                ))
+            }
+        </div>
+    </div>
+</section>
+
+<style>
+    .map {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 48px;
+        padding: 24px 24px 24px 64px;
+        background: var(--mist);
+        border-radius: 24px;
+    }
+    .copy {
+        flex: 1;
+        min-width: 0;
+    }
+    .canvas {
+        flex: none;
+        background: var(--g0);
+        color: var(--gf);
+        border-radius: 16px;
+        overflow: hidden;
+    }
+    .view {
+        position: relative;
+        margin-inline: auto;
+    }
+    .compact {
+        display: none;
+    }
+    .view > svg {
+        position: absolute;
+        inset: 0;
+    }
+    g {
+        opacity: 0.8;
+    }
+    .line {
+        fill: none;
+        stroke: currentColor;
+        stroke-width: 1.75;
+    }
+    .end {
+        fill: currentColor;
+    }
+    .table {
+        position: absolute;
+        background: var(--g1);
+        border: 1px solid var(--gl);
+        border-radius: 8px;
+        box-shadow: 0 4px 8px rgba(0, 0, 0, 0.3);
+    }
+    .name {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        height: 34px;
+        padding: 0 10px;
+        font-size: 13px;
+        line-height: 16px;
+        font-weight: 600;
+        /* Drawn inside the 34px, so the rows start where the lines expect them. */
+        box-shadow: inset 0 -1px var(--gl);
+    }
+    .name :global(svg) {
+        color: var(--ga);
+    }
+    .column {
+        display: flex;
+        align-items: center;
+        gap: 5px;
+        height: 26px;
+        padding: 0 10px;
+        font-size: 12px;
+        line-height: 16px;
+    }
+    .column span {
+        flex: 1;
+        color: #cbcbcd;
+    }
+    .column em {
+        font: 400 10.5px/16px var(--mono);
+    }
+    .column b {
+        padding: 0 3px;
+        border-radius: 2px;
+        font-size: 10px;
+        line-height: 14px;
+    }
+    .pk {
+        color: var(--ga);
+        background: rgba(76, 141, 255, 0.15);
+    }
+    .fk {
+        color: var(--ok);
+        background: rgba(61, 214, 140, 0.15);
+    }
+    .num {
+        color: var(--num);
+    }
+    .str {
+        color: var(--str);
+    }
+    .date {
+        color: var(--gm);
+    }
+    @media (max-width: 1239px) {
+        .map {
+            flex-direction: column;
+            align-items: stretch;
+            gap: 40px;
+            padding: 48px 24px 24px;
+        }
+        .copy {
+            max-width: 640px;
+        }
+    }
+    @media (max-width: 719px) {
+        .map {
+            gap: 24px;
+            padding: 32px 8px 8px;
+        }
+        .copy {
+            padding-inline: 12px;
+        }
+        .wide {
+            display: none;
+        }
+        .compact {
+            display: block;
+            zoom: 0.9;
+        }
+        .column em {
+            display: none;
+        }
+    }
+    @media (max-width: 379px) {
+        .compact {
+            zoom: 0.71;
+        }
+    }
+</style>

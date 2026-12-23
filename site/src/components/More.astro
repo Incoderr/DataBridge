@@ -1,0 +1,29 @@
+---
+import type { Strings } from "../i18n";
+
+const { t } = Astro.props as { t: Strings };
+---
+
+<section class="wrap sec split">
+    <h2>{t.more.title}</h2>
+    <div class="grid">
+        {t.more.items.map((i) => <div><h3>{i.title}</h3><p>{i.text}</p></div>)}
+    </div>
+</section>
+
+<style>
+    .grid {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 40px 48px;
+    }
+    p {
+        color: var(--body);
+    }
+    @media (max-width: 719px) {
+        .grid {
+            grid-template-columns: 1fr;
+            gap: 24px;
+        }
+    }
+</style>

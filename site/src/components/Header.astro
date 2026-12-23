@@ -1,70 +1,157 @@
 ---
-import Logo from "./Logo.astro";
 import Icon from "./Icon.astro";
+import Mark from "./Mark.astro";
+import { locales, localeUrl, type Locale, type Strings } from "../i18n";
+import { REPO } from "../data/links";
 
-const repo = "https://github.com/Incoderr/DataBridge";
-const nav = [
-    { label: "Features", href: "#features" },
-    { label: "Who it's for", href: "#how" },
-    { label: "Roadmap", href: "#roadmap" },
-    { label: "Download", href: "#download" },
-];
+interface Props {
+    locale: Locale;
+    t: Strings;
+}
+const { locale, t } = Astro.props;
 ---
 
-<header class="header">
-    <div class="container header__row">
-        <Logo />
-        <nav class="nav" aria-label="Основная навигация">
-            {nav.map((i) => (
-                <a href={i.href}>{i.label}</a>
-            ))}
-        </nav>
-        <div class="header__actions">
-            <a href={repo} class="btn btn--outline btn--sm" target="_blank" rel="noopener">
-                <Icon name="github" size={16} /> GitHub
-            </a>
-        </div>
-    </div>
-</header>
+<div class="wrap top">
+    <a class="brand" href={localeUrl(locale)}>
+        <Mark size={32} colors={["#ffffff", "#a9c8ff", "#7fabfa"]} />
+        <span>DataBridge</span>
+    </a>
+    <nav class="nav" aria-label={t.nav.main}>
+        <a href="#databases">{t.nav.databases}</a>
+        <a href="#editor">{t.nav.editor}</a>
+        <a href="#assistant">{t.nav.assistant}</a>
+        <a href="#faq">{t.nav.faq}</a>
+    </nav>
+    <details class="lang">
+        <summary>
+            <span class="sr">{t.language}: </span><span class="current">{locale.name}</span>
+            <Icon name="chevron-down" />
+        </summary>
+        <ul>
+            {
+                locales.map((l) => (
+                    <li>
+                        <a href={localeUrl(l)} lang={l.tag} hreflang={l.tag} aria-current={l === locale ? "page" : undefined}>
+                            {l.name}
+                            {l === locale && <Icon name="check" />}
+                        </a>
+                    </li>
+                ))
+            }
+        </ul>
+    </details>
+    <a class="github" href={REPO}>GitHub</a>
+</div>
+
+<script>
+    const menu = document.querySelector<HTMLDetailsElement>(".lang")!;
+    document.addEventListener("click", (e) => {
+        if (!menu.contains(e.target as Node)) menu.open = false;
+    });
+    menu.addEventListener("keydown", (e) => {
+        if (e.key !== "Escape" || !menu.open) return;
+        menu.open = false;
+        menu.querySelector("summary")!.focus();
+    });
+</script>
 
 <style>
-    .header {
-        position: sticky;
-        top: 0;
-        z-index: 10;
-        background: rgba(255, 255, 255, 0.88);
-        backdrop-filter: blur(10px);
-    }
-    .header__row {
+    .top {
+        position: relative;
+        z-index: 2;
         display: flex;
         align-items: center;
-        gap: 48px;
-        height: 64px;
+        gap: 32px;
+        height: 88px;
     }
     .nav {
         display: flex;
         gap: 32px;
-        font-size: 13px;
-        font-weight: 500;
         flex: 1;
+        margin-left: 16px;
     }
-    .nav a:hover {
-        color: var(--blue);
+    .nav a,
+    .github,
+    summary {
+        font-weight: 500;
+        color: var(--ice);
+        white-space: nowrap;
+        transition: color 0.3s var(--ease);
     }
-    .header__actions {
+    .nav a:hover,
+    .github:hover,
+    summary:hover,
+    .lang[open] summary {
+        color: var(--white);
+    }
+    .lang {
+        position: relative;
+        min-width: 0;
+    }
+    .current {
+        overflow: hidden;
+        text-overflow: ellipsis;
+    }
+    summary {
         display: flex;
-        gap: 12px;
+        align-items: center;
+        gap: 8px;
+        min-height: 44px;
+        cursor: pointer;
+        list-style: none;
     }
-    @media (max-width: 900px) {
+    summary::-webkit-details-marker {
+        display: none;
+    }
+    summary :global(svg) {
+        transition: transform 0.5s var(--ease);
+    }
+    .lang[open] summary :global(svg) {
+        transform: rotate(180deg);
+    }
+    ul {
+        position: absolute;
+        right: 0;
+        top: 48px;
+        width: 224px;
+        padding: 8px;
+        list-style: none;
+        background: var(--white);
+        color: var(--ink);
+        border-radius: 16px;
+        box-shadow: 0 24px 48px -12px rgba(11, 21, 51, 0.45);
+    }
+    li a {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        height: 44px;
+        padding: 0 12px;
+        border-radius: 8px;
+        font-family: system-ui, sans-serif;
+    }
+    li a:hover {
+        background: var(--mist);
+    }
+    li a[aria-current] {
+        color: var(--blue);
+        font-weight: 600;
+    }
+    @media (max-width: 1239px) {
         .nav {
             display: none;
         }
-        .header__row {
-            justify-content: space-between;
+        .top {
+            height: 72px;
+            gap: 24px;
+        }
+        .brand {
+            margin-right: auto;
         }
     }
-    @media (max-width: 480px) {
-        .header__actions .btn--outline {
+    @media (max-width: 719px) {
+        /* The footer links to the repository; here the language comes first. */
+        .github {
             display: none;
         }
     }

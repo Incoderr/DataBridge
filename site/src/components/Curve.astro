@@ -1,0 +1,21 @@
+---
+// The lower rim of a cylinder tier, as in the logo. It hangs from the top of a
+// section in the color of the section above; stretches with the page.
+interface Props {
+    color: string;
+}
+---
+
+<svg class="curve" style={`fill: ${Astro.props.color}`} viewBox="0 0 1440 96" preserveAspectRatio="none" aria-hidden="true">
+    <path d="M0 0H1440C1440 53 1118 96 720 96S0 53 0 0Z" />
+</svg>
+
+<style>
+    .curve {
+        position: absolute;
+        left: 0;
+        top: -1px;
+        width: 100%;
+        height: var(--curve);
+    }
+</style>

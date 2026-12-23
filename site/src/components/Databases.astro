@@ -1,0 +1,83 @@
+---
+import Icon from "./Icon.astro";
+import type { Strings } from "../i18n";
+
+const { t } = Astro.props as { t: Strings };
+
+/** Engine, then the products its driver serves: icon in `src/icons/brands`, name. */
+const engines: [string, [string, string][]][] = [
+    ["PostgreSQL", [["postgresql", "PostgreSQL"], ["cockroachlabs", "CockroachDB"], ["yugabytedb", "YugabyteDB"], ["timescale", "TimescaleDB"], ["neon", "Neon"], ["supabase", "Supabase"]]],
+    ["MySQL", [["mysql", "MySQL"], ["mariadb", "MariaDB"], ["tidb", "TiDB"], ["planetscale", "PlanetScale"], ["singlestore", "SingleStore"], ["starrocks", "StarRocks"], ["apachedoris", "Apache Doris"], ["oceanbase", "OceanBase"]]],
+    ["MongoDB", [["mongodb", "MongoDB"], ["ferretdb", "FerretDB"], ["amazondocumentdb", "Amazon DocumentDB"], ["azurecosmosdb", "Azure Cosmos DB"]]],
+    ["Redis", [["redis", "Redis"], ["valkey", "Valkey"], ["keydb", "KeyDB"], ["dragonfly", "Dragonfly"]]],
+    ["Cassandra", [["apachecassandra", "Apache Cassandra"], ["scylladb", "ScyllaDB"]]],
+    ["ClickHouse", [["clickhouse", "ClickHouse"]]],
+    ["SQLite", [["sqlite", "SQLite"]]],
+];
+---
+
+<section class="wrap sec" id="databases">
+    <h2>{t.databases.title}<br />{t.databases.title2}</h2>
+    {
+        engines.map(([engine, products]) => (
+            <div class="engine">
+                <h3>{engine}</h3>
+                <ul>
+                    {products.map(([icon, name]) => (
+                        <li><Icon name={`brands/${icon}`} size={20} />{name}</li>
+                    ))}
+                </ul>
+            </div>
+        ))
+    }
+</section>
+
+<style>
+    h2 {
+        margin-bottom: 64px;
+    }
+    .engine {
+        display: flex;
+        gap: 24px;
+        padding: 20px 0;
+        border-top: 1px solid var(--line);
+    }
+    h3 {
+        flex: none;
+        width: 276px;
+    }
+    ul {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 12px 32px;
+        list-style: none;
+    }
+    li {
+        display: inline-flex;
+        align-items: center;
+        gap: 8px;
+        height: 28px;
+        font-weight: 500;
+        color: var(--body);
+    }
+    li :global(svg) {
+        color: var(--blue);
+    }
+    @media (max-width: 1239px) {
+        h2 {
+            margin-bottom: 32px;
+        }
+        h3 {
+            width: 160px;
+        }
+    }
+    @media (max-width: 719px) {
+        .engine {
+            flex-direction: column;
+            gap: 12px;
+        }
+        ul {
+            gap: 8px 20px;
+        }
+    }
+</style>
